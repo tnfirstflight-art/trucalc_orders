@@ -235,6 +235,20 @@
                eval="[(4, ref('group_vendor_portal'))]"/>
     </record>
 
+    <record id="rule_vendor_portal_own_vendor" model="ir.rule">
+        <field name="name">Vendor Portal Own Vendor</field>
+        <field name="model_id" ref="model_trucalc_vendor"/>
+        <field name="domain_force">
+            [('id', '=', user.trucalc_vendor_id.id or 0)]
+        </field>
+        <field name="groups"
+               eval="[(4, ref('group_vendor_portal'))]"/>
+        <field name="perm_read" eval="True"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+
     <record id="rule_vendor_engagement_company" model="ir.rule">
         <field name="name">Vendor Engagement Company</field>
         <field name="model_id" ref="model_trucalc_vendor_engagement"/>

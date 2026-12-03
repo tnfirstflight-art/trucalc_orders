@@ -5,6 +5,23 @@ from odoo.exceptions import AccessError, ValidationError
 from odoo.tests import TransactionCase, tagged
 
 
+BANK_RESTRICTED_ORDER_FIELDS = frozenset({
+    "assigned_vendor_id", "vendor_fee", "trucalc_fee", "review_fee",
+    "fee_override", "vendor_delivery_date", "vendor_engaged_at",
+    "bidding_round", "engagement_ids", "current_engagement_id",
+    "engagement_response_state", "engagement_requested_delivery_date",
+    "engagement_request_reason", "engagement_decline_reason",
+    "current_round_has_solicitation", "can_request_vendor_bids",
+    "reviewer_id", "reviewer_user_id", "review_due_date",
+    "reviewer_assigned_at", "review_action", "declined_at",
+    "declined_by_id", "fee_source", "negotiated_fee_id",
+    "current_fee_change_request_id", "fee_workflow_revision",
+    "fee_change_pending", "can_request_fee_change", "document_ids",
+    "lifecycle_event_ids", "invitation_ids", "bid_ids",
+    "vendor_authorization_ids",
+})
+
+
 @tagged("post_install", "-at_install", "trucalc_tenant_hardening")
 class TestTenantHardening(TransactionCase):
     @classmethod
@@ -27,6 +44,11 @@ class TestTenantHardening(TransactionCase):
         cls.bank_b = Companies.create({"name": "4B1A Bank B", "trucalc_is_bank": True, "trucalc_bank_active": True})
         cls.vendor_a = cls.env["trucalc.vendor"].create({
             "name": "4B1A Vendor A", "vendor_type": "appraiser",
+            "email": "4b1a-vendor-a@example.test", "phone": "555-0101",
+        })
+        cls.vendor_b = cls.env["trucalc.vendor"].create({
+            "name": "4B1A Vendor B", "vendor_type": "appraiser",
+            "email": "4b1a-vendor-b@example.test", "phone": "555-0102",
         })
         cls.bank_requestor = cls._user(
             "4b1a-bank-requestor",
@@ -246,6 +268,79 @@ class TestTenantHardening(TransactionCase):
             ]),
             2,
         )
+
+    def test_bank_order_confidential_fields_are_not_discoverable_or_readable(self):
+        legitimate = {
+            "order_number", "borrower", "property_address", "status", "due_date",
+            "agreed_fee", "current_agreed_fee", "decline_category",
+            "decline_reason", "notes",
+        }
+        for user in (self.bank_admin, self.bank_requestor, self.bank_viewer):
+            model = self.env["trucalc.order"].with_user(user)
+            visible = set(model.fields_get())
+            with self.subTest(user=user.login, surface="fields_get"):
+                self.assertFalse(visible & BANK_RESTRICTED_ORDER_FIELDS)
+                self.assertTrue(legitimate <= visible)
+                values = model.browse(self.order_a.id).read(sorted(legitimate))[0]
+                self.assertEqual(values["borrower"], "Existing Bank A")
+            for field_name in BANK_RESTRICTED_ORDER_FIELDS:
+                with self.subTest(user=user.login, field=field_name, operation="read"):
+                    with self.assertRaises(AccessError):
+                        model.browse(self.order_a.id).read([field_name])
+                with self.subTest(
+                    user=user.login, field=field_name, operation="search_read",
+                ):
+                    with self.assertRaises(AccessError):
+                        model.search_read(
+                            [("id", "=", self.order_a.id)], [field_name],
+                        )
+
+    def test_internal_roles_retain_confidential_order_field_visibility(self):
+        for user in (self.admin, self.ops, self.reviewer):
+            with self.subTest(user=user.login):
+                visible = set(
+                    self.env["trucalc.order"].with_user(user).fields_get()
+                )
+                self.assertTrue(BANK_RESTRICTED_ORDER_FIELDS <= visible)
+
+    def test_vendor_portal_vendor_directory_is_tenant_isolated(self):
+        model = self.env["trucalc.vendor"].with_user(self.vendor_user)
+        self.assertEqual(model.search([]), self.vendor_a)
+        self.assertEqual(
+            model.search_read([], ["name", "email", "phone"]),
+            [{
+                "id": self.vendor_a.id,
+                "name": self.vendor_a.name,
+                "email": self.vendor_a.email,
+                "phone": self.vendor_a.phone,
+            }],
+        )
+        self.assertFalse(model.name_search(self.vendor_b.name))
+        with self.assertRaises(AccessError):
+            model.browse(self.vendor_b.id).read(["name", "email", "phone"])
+
+        for user in (self.admin, self.ops):
+            internal = self.env["trucalc.vendor"].with_user(user)
+            self.assertEqual(
+                internal.search_count([("id", "in", (self.vendor_a.id, self.vendor_b.id))]),
+                2,
+            )
+
+    def test_unmapped_vendor_portal_vendor_directory_fails_closed(self):
+        unmapped = self._user(
+            "4b1a-unmapped-vendor", ["group_vendor_portal"], vendor=self.vendor_a,
+        )
+        self.env.cr.execute(
+            "UPDATE res_users SET trucalc_vendor_id = NULL WHERE id = %s",
+            (unmapped.id,),
+        )
+        unmapped.invalidate_recordset(["trucalc_vendor_id"])
+        model = self.env["trucalc.vendor"].with_user(unmapped)
+        self.assertFalse(model.search([]))
+        self.assertFalse(model.search_read([], ["name", "email", "phone"]))
+        self.assertFalse(model.name_search("4B1A Vendor"))
+        with self.assertRaises(AccessError):
+            model.browse(self.vendor_a.id).read(["name"])
 
     def test_bank_order_record_rule_missing_mapping_fails_closed(self):
         user = self._user(

@@ -32,6 +32,12 @@ class TestVendorOrderPortal(HttpCase):
         ])
         cls.vendor_user_a = cls._create_vendor_user("a", cls.vendor_a)
         cls.vendor_user_b = cls._create_vendor_user("b", cls.vendor_b)
+        cls.unmapped_vendor_user = cls._create_vendor_user("unmapped", cls.vendor_a)
+        cls.env.cr.execute(
+            "UPDATE res_users SET trucalc_vendor_id = NULL WHERE id = %s",
+            (cls.unmapped_vendor_user.id,),
+        )
+        cls.unmapped_vendor_user.invalidate_recordset(["trucalc_vendor_id"])
         cls.plain_portal_user = cls.env["res.users"].with_context(
             no_reset_password=True
         ).create({
@@ -101,6 +107,52 @@ class TestVendorOrderPortal(HttpCase):
 
     def _login(self, user):
         self.authenticate(user.login, self.password)
+
+    def _rpc(self, model, method, args=None, kwargs=None):
+        response = self.url_open(
+            "/web/dataset/call_kw/%s/%s" % (model, method),
+            json={
+                "jsonrpc": "2.0", "method": "call", "id": 1,
+                "params": {
+                    "model": model, "method": method, "args": args or [],
+                    "kwargs": kwargs or {},
+                },
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_vendor_directory_rpc_is_tenant_isolated(self):
+        fields_to_read = ["name", "email", "phone", "active", "vendor_type"]
+        self._login(self.vendor_user_a)
+        response = self._rpc(
+            "trucalc.vendor", "search_read", [[], fields_to_read],
+        )
+        self.assertNotIn("error", response)
+        self.assertEqual(
+            [record["id"] for record in response["result"]], [self.vendor_a.id],
+        )
+        response = self._rpc(
+            "trucalc.vendor", "search_read",
+            [[("id", "=", self.vendor_b.id)], fields_to_read],
+        )
+        self.assertEqual(response.get("result"), [])
+        response = self._rpc(
+            "trucalc.vendor", "name_search", [self.vendor_b.name],
+        )
+        self.assertEqual(response.get("result"), [])
+        self.assertIn(
+            "error",
+            self._rpc(
+                "trucalc.vendor", "read", [[self.vendor_b.id], fields_to_read],
+            ),
+        )
+
+        self._login(self.unmapped_vendor_user)
+        response = self._rpc(
+            "trucalc.vendor", "search_read", [[], fields_to_read],
+        )
+        self.assertEqual(response.get("result"), [])
 
     def test_anonymous_and_non_vendor_fail_closed(self):
         order, invitation, projection = self._authorized_order(

@@ -13,6 +13,15 @@ from .vendor_fee import SERVICE_SELECTION
 from ..utils.phone import format_phone, normalize_phone, phone_parts
 
 
+INTERNAL_ORDER_GROUPS = (
+    "trucalc_orders.group_trucalc_admin,"
+    "trucalc_orders.group_trucalc_operations"
+)
+REVIEW_ORDER_GROUPS = (
+    f"{INTERNAL_ORDER_GROUPS},trucalc_orders.group_trucalc_reviewer"
+)
+
+
 BANK_REQUEST_FIELDS = frozenset({
     "borrower", "property_address", "city", "zip_code", "loan_number",
     "loan_purpose",
@@ -179,10 +188,12 @@ class EvaluationOrder(models.Model):
     fee_source = fields.Selection(
         [("base", "Base"), ("negotiated", "Negotiated")],
         string="Fee Source", readonly=True, copy=False, tracking=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
     negotiated_fee_id = fields.Many2one(
         "trucalc.negotiated.fee", string="Negotiated Fee Source",
         readonly=True, copy=False, ondelete="restrict",
+        groups=INTERNAL_ORDER_GROUPS,
     )
     fee_locked_at = fields.Datetime(
         string="Fee Locked At", readonly=True, copy=False,
@@ -197,14 +208,21 @@ class EvaluationOrder(models.Model):
     )
     current_fee_change_request_id = fields.Many2one(
         "trucalc.fee.change.request", readonly=True, copy=False, ondelete="restrict",
+        groups=INTERNAL_ORDER_GROUPS,
     )
-    fee_workflow_revision = fields.Integer(readonly=True, copy=False, default=0)
+    fee_workflow_revision = fields.Integer(
+        readonly=True, copy=False, default=0, groups=INTERNAL_ORDER_GROUPS,
+    )
     fee_change_request_ids = fields.One2many(
         "trucalc.fee.change.request", "order_id", readonly=True, copy=False,
         groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations",
     )
-    fee_change_pending = fields.Boolean(compute="_compute_fee_change_controls")
-    can_request_fee_change = fields.Boolean(compute="_compute_fee_change_controls")
+    fee_change_pending = fields.Boolean(
+        compute="_compute_fee_change_controls", groups=INTERNAL_ORDER_GROUPS,
+    )
+    can_request_fee_change = fields.Boolean(
+        compute="_compute_fee_change_controls", groups=INTERNAL_ORDER_GROUPS,
+    )
     can_correct_property_location = fields.Boolean(
         compute="_compute_location_correction_control",
         groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations",
@@ -1002,11 +1020,13 @@ class EvaluationOrder(models.Model):
         "trucalc.vendor",
         string="Assigned Vendor",
         tracking=True,
+        groups=REVIEW_ORDER_GROUPS,
     )
 
     vendor_fee = fields.Float(
         string="Vendor Fee",
         tracking=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     trucalc_fee = fields.Monetary(
@@ -1015,6 +1035,7 @@ class EvaluationOrder(models.Model):
         compute="_compute_trucalc_fee",
         readonly=True,
         help="Current client fee less the current Vendor fee.",
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     @api.depends("current_agreed_fee", "vendor_fee")
@@ -1027,6 +1048,7 @@ class EvaluationOrder(models.Model):
     bidding_round = fields.Integer(
         string="Bidding Round",
         default=0,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     order_date = fields.Date(
@@ -1051,6 +1073,7 @@ class EvaluationOrder(models.Model):
         readonly=True,
         copy=False,
         tracking=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     vendor_engaged_at = fields.Datetime(
@@ -1059,31 +1082,37 @@ class EvaluationOrder(models.Model):
         copy=False,
         tracking=True,
         help="Date and time an authorized TruCalc user confirmed Vendor engagement.",
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     engagement_ids = fields.One2many(
         "trucalc.vendor.engagement", "order_id", string="Vendor Engagements",
-        readonly=True,
+        readonly=True, groups=INTERNAL_ORDER_GROUPS,
     )
     current_engagement_id = fields.Many2one(
         "trucalc.vendor.engagement", compute="_compute_current_engagement",
         compute_sudo=True, readonly=True, search="_search_current_engagement",
+        groups=INTERNAL_ORDER_GROUPS,
     )
     engagement_response_state = fields.Selection(
         related="current_engagement_id.response_state", readonly=True,
         string="Engagement Response",
+        groups=INTERNAL_ORDER_GROUPS,
     )
     engagement_requested_delivery_date = fields.Date(
         related="current_engagement_id.pending_request_event_id.requested_delivery_date",
         readonly=True, string="Requested Delivery Date",
+        groups=INTERNAL_ORDER_GROUPS,
     )
     engagement_request_reason = fields.Text(
         related="current_engagement_id.pending_request_event_id.reason",
         readonly=True, string="Delivery Change Reason / Comments",
+        groups=INTERNAL_ORDER_GROUPS,
     )
     engagement_decline_reason = fields.Text(
         related="current_engagement_id.decline_reason", readonly=True,
         string="Engagement Decline Reason",
+        groups=INTERNAL_ORDER_GROUPS,
     )
     engagement_action_required = fields.Boolean(
         compute="_compute_engagement_action_required",
@@ -1114,11 +1143,13 @@ class EvaluationOrder(models.Model):
         compute="_compute_current_round_solicitation_controls",
         compute_sudo=True,
         readonly=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
     can_request_vendor_bids = fields.Boolean(
         compute="_compute_current_round_solicitation_controls",
         compute_sudo=True,
         readonly=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     status = fields.Selection(
@@ -1218,10 +1249,12 @@ class EvaluationOrder(models.Model):
         readonly=True,
         copy=False,
     )
-    declined_at = fields.Datetime(readonly=True, copy=False)
+    declined_at = fields.Datetime(
+        readonly=True, copy=False, groups=INTERNAL_ORDER_GROUPS,
+    )
     declined_by_id = fields.Many2one(
         "res.users", string="Declined By", readonly=True, copy=False,
-        ondelete="restrict",
+        ondelete="restrict", groups=INTERNAL_ORDER_GROUPS,
     )
     vendor_notification_note = fields.Text(
         string="Manual Vendor Communication",
@@ -1238,6 +1271,7 @@ class EvaluationOrder(models.Model):
         string="Commercial Reviewer",
         tracking=True,
         domain="[('active', '=', True), ('fee_schedule_ids.service_type', '=', 'review')]",
+        groups=REVIEW_ORDER_GROUPS,
     )
 
     reviewer_user_id = fields.Many2one(
@@ -1245,17 +1279,20 @@ class EvaluationOrder(models.Model):
         string="Reviewer",
         tracking=True,
         domain="[('active', '=', True), ('share', '=', False)]",
+        groups=REVIEW_ORDER_GROUPS,
     )
     review_due_date = fields.Date(
         string="Review Due Date",
         copy=False,
         tracking=True,
+        groups=REVIEW_ORDER_GROUPS,
     )
     reviewer_assigned_at = fields.Datetime(
         string="Date Assigned",
         compute="_compute_reviewer_assigned_at",
         compute_sudo=True,
         readonly=True,
+        groups=REVIEW_ORDER_GROUPS,
     )
     review_action = fields.Selection(
         [
@@ -1266,6 +1303,7 @@ class EvaluationOrder(models.Model):
         compute="_compute_vendor_deliverables",
         compute_sudo=True,
         readonly=True,
+        groups=REVIEW_ORDER_GROUPS,
     )
     valuation_approved = fields.Boolean(
         compute="_compute_vendor_deliverables", compute_sudo=True, readonly=True,
@@ -1279,23 +1317,27 @@ class EvaluationOrder(models.Model):
     review_fee = fields.Float(
         string="Review Fee",
         tracking=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     fee_override = fields.Boolean(
         string="Fee Override",
         default=False,
         tracking=True,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     document_ids = fields.One2many(
         "trucalc.document",
         "order_id",
         string="Documents",
+        groups=REVIEW_ORDER_GROUPS,
     )
 
     lifecycle_event_ids = fields.One2many(
         "trucalc.order.lifecycle.event", "order_id",
         string="Lifecycle Events", readonly=True, copy=False,
+        groups=REVIEW_ORDER_GROUPS,
     )
 
     current_valuation_id = fields.Many2one(
@@ -1430,17 +1472,20 @@ class EvaluationOrder(models.Model):
         "trucalc.bid.invitation",
         "order_id",
         string="Bid Invitations",
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     bid_ids = fields.One2many(
         "trucalc.bid",
         "order_id",
         string="Bids",
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     vendor_authorization_ids = fields.One2many(
         "trucalc.order.vendor.authorization", "order_id",
         string="Vendor Order Authorizations", readonly=True, copy=False,
+        groups=INTERNAL_ORDER_GROUPS,
     )
 
     @api.depends("order_date")

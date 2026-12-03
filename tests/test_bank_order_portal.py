@@ -11,6 +11,21 @@ from odoo.tests import Form, HttpCase, tagged
 @tagged("post_install", "-at_install", "trucalc_bank_order_portal")
 class TestBankOrderPortal(HttpCase):
     password = "4C2-bank-portal-test"
+    rpc_restricted_order_fields = (
+        "assigned_vendor_id", "vendor_fee", "trucalc_fee", "review_fee",
+        "fee_override", "vendor_delivery_date", "vendor_engaged_at",
+        "bidding_round", "engagement_ids", "current_engagement_id",
+        "engagement_response_state", "engagement_requested_delivery_date",
+        "engagement_request_reason", "engagement_decline_reason",
+        "current_round_has_solicitation", "can_request_vendor_bids",
+        "reviewer_id", "reviewer_user_id", "review_due_date",
+        "reviewer_assigned_at", "review_action", "declined_at",
+        "declined_by_id", "fee_source", "negotiated_fee_id",
+        "current_fee_change_request_id", "fee_workflow_revision",
+        "fee_change_pending", "can_request_fee_change",
+        "document_ids", "lifecycle_event_ids", "invitation_ids", "bid_ids",
+        "vendor_authorization_ids",
+    )
 
     @classmethod
     def setUpClass(cls):
@@ -109,6 +124,20 @@ class TestBankOrderPortal(HttpCase):
 
     def _login(self, user):
         self.authenticate(user.login, self.password)
+
+    def _rpc(self, model, method, args=None, kwargs=None):
+        response = self.url_open(
+            "/web/dataset/call_kw/%s/%s" % (model, method),
+            json={
+                "jsonrpc": "2.0", "method": "call", "id": 1,
+                "params": {
+                    "model": model, "method": method, "args": args or [],
+                    "kwargs": kwargs or {},
+                },
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.json()
 
     def _csrf_token(self):
         return http.Request.csrf_token(self)
@@ -981,6 +1010,44 @@ class TestBankOrderPortal(HttpCase):
         self._login(self.plain_portal)
         self.assertEqual(self.url_open("/my/trucalc/bank/orders").status_code, 404)
         self.assertNotIn("My TruCalc Requests", self.url_open("/my").text)
+
+    def test_authenticated_bank_rpc_cannot_retrieve_confidential_fields(self):
+        legitimate = [
+            "order_number", "borrower", "property_address", "status", "due_date",
+            "agreed_fee", "current_agreed_fee", "decline_category",
+            "decline_reason", "notes",
+        ]
+        for user in (self.bank_admin, self.bank_requestor, self.bank_viewer):
+            self._login(user)
+            with self.subTest(user=user.login, operation="fields_get"):
+                response = self._rpc(
+                    "trucalc.order", "fields_get",
+                    [list(self.rpc_restricted_order_fields) + legitimate],
+                )
+                self.assertNotIn("error", response)
+                visible = set(response["result"])
+                self.assertFalse(visible & set(self.rpc_restricted_order_fields))
+                self.assertTrue(set(legitimate) <= visible)
+
+            for method, args in (
+                ("read", [[self.order_a.id], list(self.rpc_restricted_order_fields)]),
+                ("search_read", [
+                    [("id", "=", self.order_a.id)],
+                    list(self.rpc_restricted_order_fields),
+                ]),
+            ):
+                with self.subTest(user=user.login, operation=method):
+                    self.assertIn(
+                        "error", self._rpc("trucalc.order", method, args),
+                    )
+
+            with self.subTest(user=user.login, operation="legitimate_search_read"):
+                response = self._rpc(
+                    "trucalc.order", "search_read",
+                    [[("id", "=", self.order_a.id)], legitimate],
+                )
+                self.assertNotIn("error", response)
+                self.assertEqual(response["result"][0]["borrower"], self.order_a.borrower)
 
     def test_legacy_internal_company_user_has_no_bank_authorization(self):
         user = self.legacy_internal_bank_user
