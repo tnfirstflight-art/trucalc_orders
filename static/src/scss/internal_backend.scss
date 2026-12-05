@@ -145,8 +145,15 @@
         margin-bottom: 0;
     }
 
-    .o_trucalc_bank_request_notes .o_field_text {
-        white-space: pre-wrap;
+    .o_trucalc_bank_request_notes {
+        min-width: 0;
+
+        .o_field_text {
+            width: 100%;
+            min-width: 0;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
     }
 
     .o_trucalc_lifecycle_history {

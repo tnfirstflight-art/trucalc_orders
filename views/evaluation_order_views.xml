@@ -343,7 +343,7 @@
 
                             <group string="Bank Request Notes"
                                    class="o_trucalc_bank_request_notes">
-                                <field name="notes" nolabel="1" readonly="1"/>
+                                <field name="notes" nolabel="1" readonly="1" colspan="2"/>
                             </group>
 
                         </page>

@@ -613,11 +613,19 @@ class TestInternalUXPassA(TransactionCase):
         ))
         self.assertNotIn("View Bank", etree.tostring(request, encoding="unicode"))
         self.assertNotIn("View Requestor", etree.tostring(request, encoding="unicode"))
-        bank_notes = request.xpath(
-            ".//group[@string='Bank Request Notes']/field[@name='notes']"
+        bank_notes_group = request.xpath(
+            ".//group[@string='Bank Request Notes']"
         )
+        self.assertEqual(len(bank_notes_group), 1)
+        self.assertEqual(
+            bank_notes_group[0].get("class"),
+            "o_trucalc_bank_request_notes",
+        )
+        bank_notes = bank_notes_group[0].xpath("./field[@name='notes']")
         self.assertEqual(len(bank_notes), 1)
         self.assertEqual(bank_notes[0].get("readonly"), "1")
+        self.assertEqual(bank_notes[0].get("nolabel"), "1")
+        self.assertEqual(bank_notes[0].get("colspan"), "2")
 
         vendor_responses = pages["Vendor Responses"]
         submitted = vendor_responses.xpath(
@@ -1007,6 +1015,8 @@ class TestInternalUXPassA(TransactionCase):
             ".o_trucalc_order_number_cell",
             ".o_trucalc_order_number_value",
             ".o_trucalc_order_attention",
+            ".o_trucalc_bank_request_notes",
+            "overflow-wrap: anywhere",
             "$o-brand-primary",
         ):
             self.assertIn(required, styles)
@@ -1140,6 +1150,14 @@ class TestInternalUXPassABrowser(HttpCase):
         })
         cls.first = cls._order("Browser First", "2000-01-01")
         cls.second = cls._order("Browser Second", "2000-01-02")
+        cls.notes_order = cls._order("Browser Bank Notes", "2030-01-04")
+        cls.notes_order.with_user(cls.admin).write({
+            "notes": (
+                "First synthetic paragraph for the R6 layout regression.\n\n"
+                "Second synthetic paragraph followed by an unbroken token: "
+                + ("R6UNBROKEN" + "X" * 420)
+            ),
+        })
         cls.document_order = cls._order("Browser Documents", "2030-01-03")
         cls.document_tag = cls.env["trucalc.document.tag"].with_user(
             cls.admin
@@ -1753,6 +1771,53 @@ class TestInternalUXPassABrowser(HttpCase):
             ready="!!document.querySelector('.o_trucalc_order_identity')",
             timeout=90,
         )
+
+    def test_bank_request_notes_use_full_width_and_wrap_safely(self):
+        url = "/odoo/action-trucalc_orders.action_trucalc_orders/%s" % (
+            self.notes_order.id,
+        )
+        code = """
+            const form = document.querySelector('.o_trucalc_order_form');
+            const section = form.querySelector('.o_trucalc_bank_request_notes');
+            const field = section?.querySelector('.o_field_text');
+            const cell = field?.closest('.o_cell');
+            if (!section || !field || !cell) {
+                throw Error('Bank Request Notes field is missing');
+            }
+            const sectionWidth = section.getBoundingClientRect().width;
+            const fieldWidth = field.getBoundingClientRect().width;
+            if (fieldWidth < sectionWidth - 2) {
+                throw Error(`Notes field is not full width: ${fieldWidth}/${sectionWidth}`);
+            }
+            const style = getComputedStyle(field);
+            if (style.whiteSpace !== 'pre-wrap' || style.overflowWrap !== 'anywhere') {
+                throw Error('Notes wrapping contract changed');
+            }
+            if (!field.innerText.includes('First synthetic paragraph')
+                || !field.innerText.includes('Second synthetic paragraph')
+                || !field.textContent.includes('\\n\\n')
+                || !field.innerText.includes('R6UNBROKEN')) {
+                throw Error('Synthetic notes content or paragraph structure changed');
+            }
+            if (field.querySelector('textarea, input, [contenteditable="true"]')) {
+                throw Error('Bank Request Notes became editable');
+            }
+            if (section.scrollWidth > section.clientWidth + 1
+                || document.documentElement.scrollWidth
+                    > document.documentElement.clientWidth + 1) {
+                throw Error('Bank Request Notes cause horizontal overflow');
+            }
+            console.log('test successful');
+        """
+        for size in ("1366x768", "768x1024"):
+            with self.subTest(size=size):
+                self.browser_size = size
+                self.browser_js(
+                    url, code, login=self.admin.login,
+                    ready="!!document.querySelector("
+                          "'.o_trucalc_bank_request_notes .o_field_text')",
+                    timeout=90,
+                )
 
     def test_order_documents_persistent_defaults(self):
         empty_url = "/odoo/action-trucalc_orders.action_trucalc_orders/%s" % self.first.id
