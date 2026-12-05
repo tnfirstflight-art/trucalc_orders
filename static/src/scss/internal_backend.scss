@@ -6,6 +6,54 @@
     min-width: 7rem;
 }
 
+.o_trucalc_column_menu_title,
+.o_trucalc_column_order_list {
+    width: 19rem;
+    max-width: calc(100vw - 2rem);
+}
+
+.o_trucalc_column_order_list {
+    max-height: 55vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+@media (min-height: 815px) {
+    .o_trucalc_column_order_list {
+        max-height: 28rem;
+    }
+}
+
+.o_trucalc_column_order_item {
+    min-height: 2rem;
+
+    &:focus-within,
+    &:hover {
+        background: $o-gray-100;
+    }
+
+    .o_trucalc_column_drag_handle,
+    .o_trucalc_column_lock {
+        width: 1.25rem;
+        flex: 0 0 1.25rem;
+    }
+
+    .form-check {
+        min-width: 0;
+        margin: 0;
+    }
+
+    .form-check-label,
+    .o_trucalc_column_label {
+        min-width: 0;
+    }
+
+    .o_trucalc_column_move_controls .btn {
+        width: 1.5rem;
+        min-height: 1.5rem;
+    }
+}
+
 .o_trucalc_order_number_value {
     color: $o-brand-primary;
     font-weight: 600;

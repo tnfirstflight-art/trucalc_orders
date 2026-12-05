@@ -35,6 +35,7 @@ from . import test_portal_columns
 from . import test_bank_provisioning
 from . import test_bank_user_provisioning
 from . import test_internal_ux
+from . import test_internal_order_columns
 from . import test_internal_user_provisioning
 from . import test_invitation_signup
 from . import test_location_correction

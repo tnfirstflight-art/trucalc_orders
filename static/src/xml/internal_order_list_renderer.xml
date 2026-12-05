@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="trucalc_orders.InternalOrderListRenderer"
+       t-inherit="web.ListRenderer"
+       t-inherit-mode="primary">
+        <xpath expr="//span[hasclass('o_resize')]" position="attributes">
+            <attribute name="t-on-pointerdown.stop.prevent">(ev) => this.onTrucalcColumnResizeStart(ev, column.name)</attribute>
+            <attribute name="t-on-dblclick">this.resetTrucalcColumnWidths</attribute>
+        </xpath>
+        <xpath expr="//t[@t-set-slot='content']/t[@t-foreach='optionalFieldGroups']"
+               position="replace">
+            <div class="o_trucalc_column_menu_title fw-bold px-2 py-1">
+                Customize Columns
+            </div>
+            <div class="o_trucalc_column_order_list" t-ref="trucalcColumnOrder">
+                <div t-foreach="trucalcColumnItems" t-as="item" t-key="item.name"
+                     class="o_trucalc_column_order_item d-flex align-items-center gap-1 px-2 py-1"
+                     t-att-class="{'o_trucalc_column_order_locked': item.mandatory}"
+                     t-att-data-name="item.name">
+                    <span t-if="item.mandatory"
+                          class="o_trucalc_column_lock text-muted text-center"
+                          title="Order Number is fixed first"
+                          aria-label="Order Number is fixed first">
+                        <i class="fa fa-lock"/>
+                    </span>
+                    <button t-else="" type="button"
+                            class="o_trucalc_column_drag_handle btn btn-link text-muted p-0"
+                            t-att-title="'Drag ' + item.label"
+                            t-att-aria-label="'Drag ' + item.label"
+                            tabindex="-1">
+                        <i class="fa fa-bars"/>
+                    </button>
+                    <CheckBox
+                        onChange="() => this.toggleOptionalField(item.name)"
+                        value="item.value"
+                        disabled="item.mandatory"
+                        name="item.name">
+                        <span class="o_trucalc_column_label text-truncate"
+                              t-esc="item.label"/>
+                    </CheckBox>
+                    <span class="o_trucalc_column_move_controls d-flex gap-1 ms-auto">
+                        <button type="button" class="btn btn-link p-0"
+                                t-att-disabled="!item.canMoveUp"
+                                t-att-title="'Move ' + item.label + ' up'"
+                                t-att-aria-label="'Move ' + item.label + ' up'"
+                                t-on-click.stop.prevent="() => this.moveTrucalcColumn(item.name, -1)">
+                            <i class="fa fa-arrow-up"/>
+                        </button>
+                        <button type="button" class="btn btn-link p-0"
+                                t-att-disabled="!item.canMoveDown"
+                                t-att-title="'Move ' + item.label + ' down'"
+                                t-att-aria-label="'Move ' + item.label + ' down'"
+                                t-on-click.stop.prevent="() => this.moveTrucalcColumn(item.name, 1)">
+                            <i class="fa fa-arrow-down"/>
+                        </button>
+                    </span>
+                </div>
+            </div>
+        </xpath>
+        <xpath expr="//t[@t-set-slot='content']" position="inside">
+            <div role="separator" class="dropdown-divider"/>
+            <DropdownItem closingMode="'none'" onSelected="() => this.resetTrucalcColumnWidths()">
+                <span>Reset Column Widths</span>
+            </DropdownItem>
+            <DropdownItem closingMode="'none'" onSelected="() => this.resetTrucalcColumnOrder()">
+                <span>Reset Column Order</span>
+            </DropdownItem>
+            <DropdownItem closingMode="'none'" onSelected="() => this.restoreTrucalcColumnDefaults()">
+                <span>Restore Defaults</span>
+            </DropdownItem>
+        </xpath>
+    </t>
+</templates>

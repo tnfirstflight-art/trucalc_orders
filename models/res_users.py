@@ -1,4 +1,5 @@
 import logging
+import math
 import uuid
 from contextlib import contextmanager
 from datetime import timedelta
@@ -24,6 +25,22 @@ VENDOR_PORTAL_COLUMN_KEYS = (
     "service_type", "status", "invitation_date", "bid_due_date",
     "award_date", "agreed_vendor_fee", "delivery_due_date", "response",
 )
+INTERNAL_ORDER_COLUMN_KEYS = (
+    "order_number", "company_id", "borrower", "property_address",
+    "city", "state", "zip_code", "county", "property_type", "service_type",
+    "order_date", "due_date", "status", "assigned_vendor_id",
+    "vendor_engaged_at", "vendor_delivery_date", "reviewer_user_id",
+    "review_due_date", "requestor_id", "loan_number", "current_agreed_fee",
+)
+INTERNAL_ORDER_DEFAULT_COLUMN_KEYS = (
+    "order_number", "company_id", "borrower", "property_address",
+    "service_type", "due_date", "status",
+)
+INTERNAL_ORDER_MANAGER_ONLY_COLUMN_KEYS = {
+    "vendor_engaged_at", "vendor_delivery_date",
+}
+INTERNAL_ORDER_MIN_WIDTH = 80
+INTERNAL_ORDER_MAX_WIDTH = 1200
 
 
 class ResPartner(models.Model):
@@ -71,6 +88,16 @@ class ResUsers(models.Model):
         help="Allowlisted Vendor Order columns selected by this user.",
     )
 
+    trucalc_internal_order_list_preferences = fields.Json(
+        string="Internal Order List Preferences",
+        copy=False,
+        groups="base.group_no_one",
+        help=(
+            "Revisioned, allowlisted column visibility, ordering, and explicit "
+            "widths for the primary internal Orders list."
+        ),
+    )
+
     @api.constrains(
         "trucalc_bank_portal_columns", "trucalc_vendor_portal_columns",
     )
@@ -94,6 +121,276 @@ class ResUsers(models.Model):
                     raise ValidationError(_(
                         "Portal column preferences contain invalid columns or ordering."
                     ))
+
+    @api.constrains("trucalc_internal_order_list_preferences")
+    def _check_trucalc_internal_order_list_preferences(self):
+        for user in self.sudo():
+            value = user.trucalc_internal_order_list_preferences
+            if value in (False, None):
+                continue
+            self._trucalc_validate_internal_order_preferences(value)
+
+    @api.model
+    @api.private
+    def _trucalc_internal_order_allowed_columns(self, user=None):
+        user = (user or self.env.user).sudo()
+        groups = user.all_group_ids
+        admin = self.env.ref("trucalc_orders.group_trucalc_admin")
+        operations = self.env.ref("trucalc_orders.group_trucalc_operations")
+        reviewer = self.env.ref("trucalc_orders.group_trucalc_reviewer")
+        internal_group_ids = {admin.id, operations.id, reviewer.id}
+        if (
+            not user.active
+            or user.share
+            or not (internal_group_ids & set(groups.ids))
+        ):
+            raise AccessError(_(
+                "Internal Order list preferences are available only to authorized "
+                "TruCalc internal users."
+            ))
+        if admin in groups or operations in groups:
+            return list(INTERNAL_ORDER_COLUMN_KEYS)
+        return [
+            key for key in INTERNAL_ORDER_COLUMN_KEYS
+            if key not in INTERNAL_ORDER_MANAGER_ONLY_COLUMN_KEYS
+        ]
+
+    @api.model
+    @api.private
+    def _trucalc_validate_internal_order_columns(
+        self, columns, allowed, *, order=None,
+    ):
+        if not isinstance(columns, list) or any(
+            not isinstance(key, str) for key in columns
+        ):
+            raise ValidationError(_("Selected columns must be a list of field names."))
+        if len(columns) != len(set(columns)):
+            raise ValidationError(_("Selected columns cannot contain duplicates."))
+        if "order_number" not in columns:
+            raise ValidationError(_("Order Number is a required column."))
+        if any(key not in allowed for key in columns):
+            raise ValidationError(_("Selected columns contain an unavailable field."))
+        order = order or allowed
+        return [key for key in order if key in columns]
+
+    @api.model
+    @api.private
+    def _trucalc_validate_internal_order_widths(self, widths, allowed):
+        if not isinstance(widths, dict):
+            raise ValidationError(_("Column widths must be a field-to-pixel mapping."))
+        normalized = {}
+        for key, width in widths.items():
+            if key not in allowed:
+                raise ValidationError(_("Column widths contain an unavailable field."))
+            if (
+                isinstance(width, bool)
+                or not isinstance(width, (int, float))
+                or not math.isfinite(width)
+            ):
+                raise ValidationError(_("Column widths must be numeric pixel values."))
+            width = round(width)
+            if not INTERNAL_ORDER_MIN_WIDTH <= width <= INTERNAL_ORDER_MAX_WIDTH:
+                raise ValidationError(_(
+                    "Column widths must be between %(minimum)s and %(maximum)s pixels.",
+                    minimum=INTERNAL_ORDER_MIN_WIDTH,
+                    maximum=INTERNAL_ORDER_MAX_WIDTH,
+                ))
+            normalized[key] = width
+        return {key: normalized[key] for key in allowed if key in normalized}
+
+    @api.model
+    @api.private
+    def _trucalc_validate_internal_order_preferences(self, value):
+        if not isinstance(value, dict):
+            raise ValidationError(_("Internal Order list preferences are malformed."))
+        allowed_keys = {
+            "revision", "columns", "widths", "eligible", "order",
+        }
+        if set(value) not in (
+            allowed_keys - {"order"},
+            allowed_keys,
+        ):
+            raise ValidationError(_("Internal Order list preferences are malformed."))
+        revision = value["revision"]
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+            raise ValidationError(_("The preference revision is invalid."))
+        eligible = value["eligible"]
+        if (
+            not isinstance(eligible, list)
+            or any(not isinstance(key, str) for key in eligible)
+            or len(eligible) != len(set(eligible))
+            or any(key not in INTERNAL_ORDER_COLUMN_KEYS for key in eligible)
+            or not eligible
+            or eligible[0] != "order_number"
+        ):
+            raise ValidationError(_("The preference eligibility snapshot is invalid."))
+        order = value.get("order", eligible)
+        self._trucalc_validate_internal_order_order(order, eligible)
+        self._trucalc_validate_internal_order_columns(
+            value["columns"], eligible, order=order,
+        )
+        self._trucalc_validate_internal_order_widths(value["widths"], eligible)
+
+    @api.model
+    @api.private
+    def _trucalc_validate_internal_order_order(self, order, allowed):
+        if not isinstance(order, list) or any(
+            not isinstance(key, str) for key in order
+        ):
+            raise ValidationError(_("Column order must be a list of field names."))
+        if len(order) != len(set(order)):
+            raise ValidationError(_("Column order cannot contain duplicates."))
+        if order != list(dict.fromkeys(order)) or set(order) != set(allowed):
+            raise ValidationError(_(
+                "Column order must contain every available field exactly once."
+            ))
+        if not order or order[0] != "order_number":
+            raise ValidationError(_("Order Number must remain the first column."))
+        return list(order)
+
+    @api.model
+    @api.private
+    def _trucalc_normalize_internal_order_order(self, stored_order, allowed):
+        if not isinstance(stored_order, list):
+            return list(allowed)
+        normalized = []
+        for key in stored_order:
+            if (
+                isinstance(key, str)
+                and key in allowed
+                and key not in normalized
+            ):
+                normalized.append(key)
+        if "order_number" in normalized:
+            normalized.remove("order_number")
+        normalized.insert(0, "order_number")
+        # Newly eligible or newly introduced fields are deterministic and hidden:
+        # append them in the approved canonical sequence without disturbing the
+        # user's saved relative order.
+        normalized.extend(key for key in allowed if key not in normalized)
+        return normalized
+
+    @api.model
+    @api.private
+    def _trucalc_internal_order_preferences_payload(self, stored=None):
+        allowed = self._trucalc_internal_order_allowed_columns()
+        defaults = [key for key in INTERNAL_ORDER_DEFAULT_COLUMN_KEYS if key in allowed]
+        stored = stored if isinstance(stored, dict) else {}
+        order = self._trucalc_normalize_internal_order_order(
+            stored.get("order"), allowed,
+        )
+        stored_columns = stored.get("columns", defaults)
+        columns = [key for key in order if key in stored_columns]
+        if "order_number" not in columns:
+            columns.insert(0, "order_number")
+        stored_widths = stored.get("widths", {})
+        widths = {
+            key: stored_widths[key] for key in allowed
+            if key in stored_widths
+            and isinstance(stored_widths[key], (int, float))
+            and not isinstance(stored_widths[key], bool)
+            and INTERNAL_ORDER_MIN_WIDTH <= stored_widths[key] <= INTERNAL_ORDER_MAX_WIDTH
+        }
+        revision = stored.get("revision", 0)
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+            revision = 0
+        return {
+            "revision": revision,
+            "columns": columns,
+            "order": order,
+            "widths": widths,
+            "allowed_columns": allowed,
+            "default_order": list(allowed),
+            "default_columns": defaults,
+            "initialized": bool(stored),
+            "minimum_width": INTERNAL_ORDER_MIN_WIDTH,
+            "maximum_width": INTERNAL_ORDER_MAX_WIDTH,
+        }
+
+    @api.model
+    def trucalc_get_internal_order_list_preferences(self):
+        user = self.env.user.sudo()
+        return self._trucalc_internal_order_preferences_payload(
+            user.trucalc_internal_order_list_preferences
+        )
+
+    @api.model
+    def trucalc_update_internal_order_list_preferences(
+        self, expected_revision, operation, columns=None, widths=None,
+        order=None,
+    ):
+        if (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, int)
+            or expected_revision < 0
+        ):
+            raise ValidationError(_("The expected preference revision is invalid."))
+        if operation not in {
+            "save_visibility", "save_widths", "save_order", "reset_widths",
+            "reset_order", "restore_defaults",
+        }:
+            raise ValidationError(_("The preference operation is invalid."))
+
+        actor = self.env.user
+        allowed = self._trucalc_internal_order_allowed_columns(actor)
+        self._trucalc_advisory_lock(
+            "internal-order-list-preferences", actor.id,
+        )
+        user = actor.sudo()
+        user.invalidate_recordset(["trucalc_internal_order_list_preferences"])
+        stored = user.trucalc_internal_order_list_preferences or {}
+        current = self._trucalc_internal_order_preferences_payload(stored)
+        if expected_revision != current["revision"]:
+            return {"ok": False, "conflict": True, "preferences": current}
+
+        saved_columns = current["columns"]
+        saved_widths = current["widths"]
+        saved_order = current["order"]
+        if operation == "save_visibility":
+            saved_columns = self._trucalc_validate_internal_order_columns(
+                columns, allowed, order=saved_order,
+            )
+        elif operation == "save_widths":
+            saved_widths = self._trucalc_validate_internal_order_widths(
+                widths, allowed,
+            )
+        elif operation == "save_order":
+            saved_order = self._trucalc_validate_internal_order_order(
+                order, allowed,
+            )
+            saved_columns = [
+                key for key in saved_order if key in saved_columns
+            ]
+        elif operation == "reset_widths":
+            saved_widths = {}
+        elif operation == "reset_order":
+            saved_order = list(allowed)
+            saved_columns = [
+                key for key in saved_order if key in saved_columns
+            ]
+        else:
+            saved_order = list(allowed)
+            saved_columns = [
+                key for key in INTERNAL_ORDER_DEFAULT_COLUMN_KEYS if key in allowed
+            ]
+            saved_widths = {}
+
+        new_value = {
+            "revision": current["revision"] + 1,
+            "columns": saved_columns,
+            "order": saved_order,
+            "widths": saved_widths,
+            "eligible": allowed,
+        }
+        self._trucalc_validate_internal_order_preferences(new_value)
+        user.with_context(trucalc_internal_order_preferences_write=True).write({
+            "trucalc_internal_order_list_preferences": new_value,
+        })
+        return {
+            "ok": True,
+            "conflict": False,
+            "preferences": self._trucalc_internal_order_preferences_payload(new_value),
+        }
 
     def _notify_security_setting_update(
         self, subject, content, mail_values=None, **kwargs,
@@ -1475,11 +1772,29 @@ class ResUsers(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        if any(
+            "trucalc_internal_order_list_preferences" in vals
+            for vals in vals_list
+        ) and not self.env.context.get(
+            "trucalc_internal_order_preferences_write"
+        ):
+            raise AccessError(_(
+                "Internal Order list preferences must use the controlled API."
+            ))
         users = super().create(vals_list)
         users._trucalc_sync_home_action()
         return users
 
     def write(self, vals):
+        if (
+            "trucalc_internal_order_list_preferences" in vals
+            and not self.env.context.get(
+                "trucalc_internal_order_preferences_write"
+            )
+        ):
+            raise AccessError(_(
+                "Internal Order list preferences must use the controlled API."
+            ))
         if self.env.context.get("trucalc_home_action_sync"):
             return super().write(vals)
         home_action = self.env.ref("trucalc_orders.action_trucalc_orders")

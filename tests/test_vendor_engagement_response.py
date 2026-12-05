@@ -253,9 +253,9 @@ class TestVendorEngagementResponse(TransactionCase):
             "and @column_invisible='True']"
         )
         self.assertEqual(len(attention), 1)
-        self.assertEqual(len(list_arch.xpath(
+        self.assertFalse(list_arch.xpath(
             "//field[@name='engagement_action_required_reason']"
-        )), 1)
+        ))
 
         form_arch = etree.fromstring(self.env.ref(
             "trucalc_orders.view_trucalc_order_form"

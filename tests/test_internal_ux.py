@@ -436,11 +436,13 @@ class TestInternalUXPassA(TransactionCase):
             "service_type", "due_date", "status",
         ])
         for name in (
-            "engagement_action_required_reason", "assigned_vendor_id",
-            "requestor_id", "loan_number", "current_agreed_fee",
-            "reviewer_user_id",
+            "assigned_vendor_id", "requestor_id", "loan_number",
+            "current_agreed_fee", "reviewer_user_id", "city", "state", "zip_code",
+            "county", "order_date", "vendor_engaged_at",
+            "vendor_delivery_date", "review_due_date", "property_type",
         ):
             self.assertEqual(fields_by_name[name].get("optional"), "hide")
+        self.assertNotIn("engagement_action_required_reason", fields_by_name)
         self.assertEqual(
             fields_by_name["order_number"].get("widget"),
             "trucalc_order_number_attention",
@@ -1110,6 +1112,7 @@ class TestInternalUXPassABrowser(HttpCase):
             "login": "internal-ux-browser-admin",
             "email": "internal-ux-browser-admin@example.test",
             "password": cls.password,
+            "tz": "America/Chicago",
             "company_id": cls.env.company.id,
             "company_ids": [Command.set(cls.env.company.ids)],
             "group_ids": [Command.set([
@@ -1124,6 +1127,7 @@ class TestInternalUXPassABrowser(HttpCase):
             "login": "internal-ux-browser-operations",
             "email": "internal-ux-browser-operations@example.test",
             "password": cls.password,
+            "tz": "America/Chicago",
             "company_id": cls.env.company.id,
             "company_ids": [Command.set(cls.env.company.ids)],
             "group_ids": [Command.set([
@@ -1141,6 +1145,7 @@ class TestInternalUXPassABrowser(HttpCase):
             "login": "internal-ux-browser-reviewer",
             "email": "internal-ux-browser-reviewer@example.test",
             "password": cls.password,
+            "tz": "America/Chicago",
             "company_id": cls.reviewer_company.id,
             "company_ids": [Command.set(cls.reviewer_company.ids)],
             "group_ids": [Command.set([
@@ -1178,6 +1183,59 @@ class TestInternalUXPassABrowser(HttpCase):
         cls.reviewer_order.with_user(cls.admin).action_assign_reviewer(
             review_due_date=fields.Date.add(fields.Date.today(), days=5),
         )
+        cls.date_single = cls._date_order(
+            "Browser Date Single Digit", "2026-12-15", {
+                "order_date": fields.Date.to_date("2026-12-05"),
+                "vendor_engaged_at": fields.Datetime.to_datetime(
+                    "2026-12-06 23:30:00"
+                ),
+                "vendor_delivery_date": fields.Date.to_date("2026-12-12"),
+                "review_due_date": fields.Date.to_date("2026-12-14"),
+            },
+        )
+        cls.date_boundary = cls._date_order(
+            "Browser Date Year Boundary", "2027-01-03", {
+                "order_date": fields.Date.to_date("2026-12-31"),
+                # America/Chicago is still 12/31/2026 for this UTC timestamp.
+                "vendor_engaged_at": fields.Datetime.to_datetime(
+                    "2027-01-01 00:30:00"
+                ),
+                "vendor_delivery_date": fields.Date.to_date("2027-01-02"),
+                "review_due_date": fields.Date.to_date("2027-01-04"),
+            },
+        )
+        cls.date_reviewer_boundary = cls._date_order(
+            "Browser Reviewer Date Boundary", "2027-01-03", {
+                "order_date": fields.Date.to_date("2026-12-31"),
+                "vendor_engaged_at": fields.Datetime.to_datetime(
+                    "2027-01-01 00:30:00"
+                ),
+                "vendor_delivery_date": fields.Date.to_date("2027-01-02"),
+                "review_due_date": fields.Date.to_date("2027-01-04"),
+                "reviewer_user_id": cls.reviewer.id,
+                "status": "reviewer_assigned",
+            },
+        )
+        cls.date_dst = cls._date_order(
+            "Browser Date DST Boundary", "2027-01-02", {
+                "order_date": fields.Date.to_date("2026-03-07"),
+                # 01:30 CST, immediately before the 2026 spring transition.
+                "vendor_engaged_at": fields.Datetime.to_datetime(
+                    "2026-03-08 07:30:00"
+                ),
+                "vendor_delivery_date": fields.Date.to_date("2026-03-10"),
+                "review_due_date": fields.Date.to_date("2026-03-11"),
+            },
+        )
+        cls.date_null = cls.env["trucalc.order"].with_user(
+            cls.admin
+        ).with_context(trucalc_internal_draft_intake=True).create({
+            "borrower": "Browser Date Null",
+            "property_address": "Browser Date Null Way",
+            "company_id": False,
+            "service_type": "evaluation",
+            "due_date": False,
+        })
 
     @classmethod
     def _order(cls, label, due_date):
@@ -1188,6 +1246,12 @@ class TestInternalUXPassABrowser(HttpCase):
             "service_type": "evaluation",
             "due_date": fields.Date.to_date(due_date),
         })
+
+    @classmethod
+    def _date_order(cls, label, due_date, values):
+        order = cls._order(label, due_date)
+        order._controlled_lifecycle_write(values)
+        return order
 
     @classmethod
     def _attention_order(cls):
@@ -1413,12 +1477,16 @@ class TestInternalUXPassABrowser(HttpCase):
                 const toggle = table.querySelector('.o_optional_columns_dropdown_toggle');
                 if (!toggle) throw Error('Optional columns control missing');
                 toggle.click(); await wait();
-                const optionalItems = [...document.querySelectorAll('.o-dropdown-item')]
+                const optionalItems = [...document.querySelectorAll(
+                    '.o-dropdown-item, .o_trucalc_column_order_item'
+                )]
                     .filter(node => node.offsetParent !== null)
                     .map(node => node.innerText.trim());
                 if (!optionalItems.length) throw Error('Optional columns menu did not open');
                 for (const label of [
                     'Requester', 'Loan Number', 'Current Fee', 'Assigned Reviewer',
+                    'ZIP', 'Reset Column Widths', 'Reset Column Order',
+                    'Restore Defaults',
                 ]) {
                     if (!optionalItems.includes(label)) throw Error(`Optional column unavailable: ${label}`);
                 }
@@ -1470,6 +1538,319 @@ class TestInternalUXPassABrowser(HttpCase):
             ready="!!document.querySelector('.o_action_manager')",
             timeout=90,
         )
+
+    def test_orders_column_preferences_persist_by_account(self):
+        action_url = "/odoo/action-trucalc_orders.action_trucalc_orders"
+        self.browser_size = "1366x768"
+        customize = """
+            (async () => {
+                const wait = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms));
+                const visibleItems = () => [...document.querySelectorAll(
+                    '.o-dropdown-item, .o_trucalc_column_order_item'
+                )]
+                    .filter(node => node.offsetParent !== null);
+                const openMenu = async () => {
+                    document.querySelector('.o_optional_columns_dropdown_toggle').click();
+                    await wait();
+                };
+                const selectItem = async (label) => {
+                    let item = visibleItems().find(node => node.innerText.trim() === label);
+                    if (!item) throw Error(`Missing column action: ${label}`);
+                    const checkbox = item.querySelector('input[type="checkbox"]');
+                    if (checkbox) checkbox.click();
+                    else item.click();
+                    await wait(900);
+                };
+
+                await openMenu();
+                await selectItem('Restore Defaults');
+                if (document.querySelector('th[data-name="county"]')) {
+                    throw Error('County remained visible after restoring defaults');
+                }
+                const zipMoveUp = document.querySelector(
+                    '.o_trucalc_column_order_item[data-name="zip_code"] '
+                    + 'button[aria-label="Move ZIP up"]'
+                );
+                if (!zipMoveUp || zipMoveUp.disabled) {
+                    throw Error('Hidden ZIP move control unavailable');
+                }
+                zipMoveUp.click();
+                await wait(900);
+                const menuOrder = [...document.querySelectorAll(
+                    '.o_trucalc_column_order_item'
+                )].map(node => node.dataset.name);
+                if (menuOrder.indexOf('zip_code') >= menuOrder.indexOf('state')) {
+                    throw Error(`Hidden ZIP keyboard reorder failed: ${menuOrder}`);
+                }
+                if (document.querySelector('th[data-name="zip_code"]')) {
+                    throw Error('Moving hidden ZIP unexpectedly made it visible');
+                }
+                if (!visibleItems().length) await openMenu();
+                await selectItem('County');
+                let header = document.querySelector('th[data-name="county"]');
+                if (!header) throw Error('County did not become visible');
+                for (let index = 0; index < 4; index++) {
+                    const moveUp = document.querySelector(
+                        '.o_trucalc_column_order_item[data-name="county"] '
+                        + 'button[aria-label="Move County up"]'
+                    );
+                    if (!moveUp || moveUp.disabled) throw Error('County move-up unavailable');
+                    moveUp.click();
+                    await wait(350);
+                }
+                const headerNames = [...document.querySelectorAll('thead th[data-name]')]
+                    .map(node => node.dataset.name);
+                if (headerNames.indexOf('county') > headerNames.indexOf('service_type')) {
+                    throw Error(`Keyboard reorder did not update table: ${headerNames}`);
+                }
+                header = document.querySelector('th[data-name="county"]');
+                const handle = header.querySelector('.o_resize');
+                const startX = header.getBoundingClientRect().right - 2;
+                handle.dispatchEvent(new PointerEvent('pointerdown', {
+                    bubbles: true, button: 0, buttons: 1, pointerId: 41,
+                    clientX: startX,
+                }));
+                window.dispatchEvent(new PointerEvent('pointermove', {
+                    bubbles: true, buttons: 1, pointerId: 41,
+                    clientX: startX + 160,
+                }));
+                window.dispatchEvent(new PointerEvent('pointerup', {
+                    bubbles: true, button: 0, buttons: 0, pointerId: 41,
+                    clientX: startX + 160,
+                }));
+                await wait(1600);
+                header = document.querySelector('th[data-name="county"]');
+                if (header.getBoundingClientRect().width < 200) {
+                    throw Error(`County resize did not apply: ${header.getBoundingClientRect().width}`);
+                }
+                console.log('test successful');
+            })();
+        """
+        self.browser_js(
+            action_url, customize, login=self.admin.login,
+            ready="!!document.querySelector('.o_trucalc_order_list .o_list_table')",
+            timeout=90,
+        )
+
+        isolated = """
+            (() => {
+                if (document.querySelector('th[data-name="county"]')) {
+                    throw Error('Another account inherited the customized County column');
+                }
+                console.log('test successful');
+            })();
+        """
+        self.browser_js(
+            action_url, isolated, login=self.operations.login,
+            ready="!!document.querySelector('.o_trucalc_order_list .o_list_table')",
+            timeout=90,
+        )
+
+        verify_and_restore = """
+            (async () => {
+                const wait = (ms = 500) => new Promise(resolve => setTimeout(resolve, ms));
+                await wait(800);
+                let county = document.querySelector('th[data-name="county"]');
+                if (!county) throw Error('Saved County column did not load in a fresh profile');
+                if (county.getBoundingClientRect().width < 190) {
+                    throw Error(`Saved County width did not load: ${county.getBoundingClientRect().width}`);
+                }
+                document.querySelector('.o_optional_columns_dropdown_toggle').click();
+                await wait();
+                const restore = [...document.querySelectorAll('.o-dropdown-item')]
+                    .filter(node => node.offsetParent !== null)
+                    .find(node => node.innerText.trim() === 'Restore Defaults');
+                if (!restore) throw Error('Restore Defaults action is unavailable');
+                restore.click();
+                await wait(1200);
+                county = document.querySelector('th[data-name="county"]');
+                if (county) throw Error('Restore Defaults did not hide County');
+                console.log('test successful');
+            })();
+        """
+        self.browser_js(
+            action_url, verify_and_restore, login=self.admin.login,
+            ready="!!document.querySelector('.o_trucalc_order_list .o_list_table')",
+            timeout=90,
+        )
+
+        restored_fresh = """
+            (() => {
+                if (document.querySelector('th[data-name="county"]')) {
+                    throw Error('Restored defaults did not persist to a fresh profile');
+                }
+                console.log('test successful');
+            })();
+        """
+        self.browser_js(
+            action_url, restored_fresh, login=self.admin.login,
+            ready="!!document.querySelector('.o_trucalc_order_list .o_list_table')",
+            timeout=90,
+        )
+
+    def test_orders_list_dates_use_exact_us_format_and_native_sorting(self):
+        action_url = "/odoo/action-trucalc_orders.action_trucalc_orders"
+        boundary_number = json.dumps(self.date_boundary.order_number)
+        single_number = json.dumps(self.date_single.order_number)
+        dst_number = json.dumps(self.date_dst.order_number)
+        null_number = json.dumps(self.date_null.order_number)
+        reviewer_boundary_number = json.dumps(
+            self.date_reviewer_boundary.order_number
+        )
+
+        def code(include_extended, primary_number=boundary_number):
+            return """
+                (async () => {
+                    const wait = (ms = 500) => new Promise(
+                        resolve => setTimeout(resolve, ms)
+                    );
+                    const dateFields = [
+                        'order_date', 'due_date', 'vendor_engaged_at',
+                        'vendor_delivery_date', 'review_due_date',
+                    ];
+                    const boundaryEngagedDate = luxon.DateTime.fromSQL(
+                        '2027-01-01 00:30:00', {zone: 'utc'}
+                    ).setZone('default').toFormat('MM/dd/yyyy');
+                    const toggle = document.querySelector(
+                        '.o_optional_columns_dropdown_toggle'
+                    );
+                    toggle.click();
+                    await wait();
+
+                    // The action starts Due Date ascending.  Descending puts the
+                    // controlled future fixtures on the first page and exercises
+                    // native chronological sorting on the underlying Date field.
+                    document.querySelector('th[data-name="due_date"]').click();
+                    await wait(800);
+                    for (const fieldName of dateFields) {
+                        const item = document.querySelector(
+                            `.o_trucalc_column_order_item[data-name="${fieldName}"]`
+                        );
+                        if (!item) throw Error(`Missing date column: ${fieldName}`);
+                        const checkbox = item.querySelector('input[type="checkbox"]');
+                        if (!checkbox.checked) {
+                            checkbox.click();
+                            await wait(350);
+                        }
+                    }
+                    toggle.click();
+                    await wait();
+
+                    const rowFor = (number) => [...document.querySelectorAll(
+                        'tbody tr.o_data_row'
+                    )].find(row => row.innerText.includes(number));
+                    const cellText = (row, name) => {
+                        const headers = [...document.querySelectorAll('thead th')];
+                        const index = headers.findIndex(
+                            header => header.dataset.name === name
+                        );
+                        if (index < 0) throw Error(`Missing header: ${name}`);
+                        return row?.cells[index]?.innerText.trim() ?? null;
+                    };
+                    const assertDates = (number, expected) => {
+                        const row = rowFor(number);
+                        if (!row) throw Error(`Missing date fixture: ${number}`);
+                        for (const [fieldName, display] of Object.entries(expected)) {
+                            const actual = cellText(row, fieldName);
+                            if (actual !== display) {
+                                throw Error(
+                                    `${fieldName} format mismatch for ${number}: `
+                                    + `${actual} !== ${display}`
+                                );
+                            }
+                        }
+                    };
+
+                    if (!%s) {
+                        assertDates(%s, {
+                            order_date: '12/31/2026',
+                            due_date: '01/03/2027',
+                            vendor_engaged_at: boundaryEngagedDate,
+                            vendor_delivery_date: '01/02/2027',
+                            review_due_date: '01/04/2027',
+                        });
+                    }
+
+                    if (%s) {
+                        assertDates(%s, {
+                            order_date: '12/05/2026',
+                            due_date: '12/15/2026',
+                            vendor_engaged_at: '12/06/2026',
+                            vendor_delivery_date: '12/12/2026',
+                            review_due_date: '12/14/2026',
+                        });
+                        assertDates(%s, {
+                            order_date: '03/07/2026',
+                            due_date: '01/02/2027',
+                            vendor_engaged_at: '03/08/2026',
+                            vendor_delivery_date: '03/10/2026',
+                            review_due_date: '03/11/2026',
+                        });
+                        assertDates(%s, {
+                            order_date: '12/31/2026',
+                            due_date: '01/03/2027',
+                            vendor_engaged_at: boundaryEngagedDate,
+                            vendor_delivery_date: '01/02/2027',
+                            review_due_date: '01/04/2027',
+                        });
+
+                        const rows = [...document.querySelectorAll('tbody tr.o_data_row')];
+                        let boundaryIndex = rows.findIndex(
+                            row => row.innerText.includes(%s)
+                        );
+                        const dstIndex = rows.findIndex(
+                            row => row.innerText.includes(%s)
+                        );
+                        const singleIndex = rows.findIndex(
+                            row => row.innerText.includes(%s)
+                        );
+                        if (boundaryIndex < 0 || dstIndex < 0 || singleIndex < 0
+                            || boundaryIndex >= dstIndex || dstIndex >= singleIndex) {
+                            throw Error('Descending Due Date sort is not chronological');
+                        }
+
+                        document.querySelector(
+                            '.o_searchview_facet .o_facet_remove'
+                        )?.click();
+                        await wait(800);
+                        const nullRow = rowFor(%s);
+                        if (!nullRow) throw Error('Null date fixture is unavailable');
+                        for (const fieldName of dateFields) {
+                            if (cellText(nullRow, fieldName) !== '') {
+                                throw Error(`${fieldName} fabricated a null display`);
+                            }
+                        }
+                    }
+                    console.log('test successful');
+                })();
+            """ % (
+                json.dumps(include_extended),
+                primary_number,
+                json.dumps(include_extended),
+                single_number,
+                dst_number,
+                boundary_number,
+                boundary_number,
+                dst_number,
+                single_number,
+                null_number,
+            )
+
+        for user, size, extended, primary_number in (
+            (self.admin, "1366x768", True, boundary_number),
+            (self.admin, "768x1024", True, boundary_number),
+            (self.operations, "1366x768", True, boundary_number),
+            (self.reviewer, "1366x768", False, reviewer_boundary_number),
+        ):
+            with self.subTest(login=user.login, size=size):
+                self.browser_size = size
+                self.browser_js(
+                    action_url, code(extended, primary_number), login=user.login,
+                    ready="!!document.querySelector("
+                          "'.o_trucalc_order_list .o_list_table')",
+                    timeout=90,
+                )
+        self.browser_size = "1366x768"
 
     def test_app_launcher_visibility_by_internal_role(self):
         cases = (

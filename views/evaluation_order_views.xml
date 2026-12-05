@@ -8,35 +8,52 @@
         <field name="model">trucalc.order</field>
         <field name="arch" type="xml">
             <list class="o_trucalc_order_list"
+                  js_class="trucalc_internal_order_list"
                   default_order="due_date asc, order_number asc">
                 <field name="order_number" widget="trucalc_order_number_attention"/>
                 <field name="engagement_action_required" column_invisible="True"
                        groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
                 <field name="engagement_action_required_label" column_invisible="True"
                        groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
-                <field name="company_id" string="Bank"/>
-                <field name="borrower"/>
-                <field name="property_address" string="Property Address"/>
-                <field name="service_type" string="Service Type"/>
-                <field name="due_date" string="Due Date" options="{'numeric': True}"/>
+                <field name="company_id" string="Bank" optional="show"/>
+                <field name="borrower" optional="show"/>
+                <field name="property_address" string="Property Address" optional="show"/>
+                <field name="city" optional="hide"/>
+                <field name="state" optional="hide"/>
+                <field name="zip_code" string="ZIP" optional="hide"/>
+                <field name="county" optional="hide"/>
+                <field name="property_type" optional="hide"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
+                <field name="service_type" string="Service Type" optional="show"/>
+                <field name="order_date" widget="trucalc_internal_order_us_date"
+                       optional="hide"/>
+                <field name="due_date" string="Due Date"
+                       widget="trucalc_internal_order_us_date" optional="show"/>
                 <field name="internal_fee_change_outcome" column_invisible="True"
                        groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
                 <field name="status" string="Order Status" widget="trucalc_order_status_badge"
+                       optional="show"
                        decoration-info="status in ('bid_requested', 'assigned', 'engaged', 'under_review')"
                        decoration-warning="status in ('new', 'report_received', 'reviewer_assigned')"
                        decoration-success="status == 'completed'"
                        decoration-danger="status in ('declined', 'cancelled')"/>
-                <field name="engagement_action_required_reason"
-                       optional="hide"
-                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
                 <field name="assigned_vendor_id" optional="hide"/>
+                <field name="vendor_engaged_at"
+                       widget="trucalc_internal_order_us_date" optional="hide"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
+                <field name="vendor_delivery_date"
+                       widget="trucalc_internal_order_us_date" optional="hide"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
+                <field name="reviewer_user_id" string="Assigned Reviewer" optional="hide"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
+                <field name="review_due_date"
+                       widget="trucalc_internal_order_us_date" optional="hide"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
                 <field name="requestor_id" string="Requester" optional="hide"/>
                 <field name="loan_number" optional="hide"/>
                 <field name="fee_currency_id" column_invisible="True"/>
                 <field name="current_agreed_fee" string="Current Fee" widget="monetary"
                        options="{'currency_field': 'fee_currency_id'}" optional="hide"/>
-                <field name="reviewer_user_id" string="Assigned Reviewer" optional="hide"
-                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
             </list>
         </field>
     </record>
