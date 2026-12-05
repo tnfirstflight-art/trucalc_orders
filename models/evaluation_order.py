@@ -808,6 +808,18 @@ class EvaluationOrder(models.Model):
         compute_sudo=True, readonly=True,
         groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer",
     )
+    vendor_profile_name = fields.Char(
+        string="Name", compute="_compute_order_context_profiles",
+        compute_sudo=True, readonly=True, groups=REVIEW_ORDER_GROUPS,
+    )
+    vendor_profile_email = fields.Char(
+        string="Email", compute="_compute_order_context_profiles",
+        compute_sudo=True, readonly=True, groups=REVIEW_ORDER_GROUPS,
+    )
+    vendor_profile_phone = fields.Char(
+        string="Phone", compute="_compute_order_context_profiles",
+        compute_sudo=True, readonly=True, groups=REVIEW_ORDER_GROUPS,
+    )
 
     loan_number = fields.Char(
         string="Loan Number",
@@ -876,6 +888,8 @@ class EvaluationOrder(models.Model):
         "company_id.email", "company_id.phone", "requestor_id",
         "requestor_id.name", "requestor_id.email", "requestor_id.phone",
         "requestor_company_id", "requestor_company_id.name",
+        "assigned_vendor_id", "assigned_vendor_id.name",
+        "assigned_vendor_id.email", "assigned_vendor_id.phone",
     )
     def _compute_order_context_profiles(self):
         """Expose only the two identities already authoritative on this Order."""
@@ -893,6 +907,10 @@ class EvaluationOrder(models.Model):
             order.requestor_profile_bank = requestor_bank.name or False
             order.requestor_profile_email = requestor.email or False
             order.requestor_profile_phone = format_phone(requestor.phone)
+            vendor = order.assigned_vendor_id
+            order.vendor_profile_name = vendor.name or False
+            order.vendor_profile_email = vendor.email or False
+            order.vendor_profile_phone = format_phone(vendor.phone)
 
     def _order_context_profile_action(self, xmlid, title):
         self.ensure_one()
@@ -926,6 +944,15 @@ class EvaluationOrder(models.Model):
         return self._order_context_profile_action(
             "trucalc_orders.view_trucalc_order_requestor_profile_form",
             _("Requestor Details"),
+        )
+
+    def action_open_vendor_profile(self):
+        self.ensure_one()
+        if not self.assigned_vendor_id:
+            raise AccessError(_("This Order has no engaged Vendor profile."))
+        return self._order_context_profile_action(
+            "trucalc_orders.view_trucalc_order_vendor_profile_form",
+            _("Vendor Profile"),
         )
 
     @api.depends("status", "requestor_id")
@@ -1394,6 +1421,36 @@ class EvaluationOrder(models.Model):
         compute_sudo=True, readonly=True, string="Vendor Invoice Status",
         groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations",
     )
+    bank_invoice_filename_link = fields.Html(
+        compute="_compute_bank_invoice_presentation", compute_sudo=True,
+        sanitize=False, readonly=True, string="Bank Invoice",
+        groups=INTERNAL_ORDER_GROUPS,
+    )
+    bank_invoice_issued_at = fields.Datetime(
+        compute="_compute_bank_invoice_presentation", compute_sudo=True,
+        readonly=True, string="Date Issued", groups=INTERNAL_ORDER_GROUPS,
+    )
+    bank_invoice_status = fields.Selection(
+        [("issued", "Issued"), ("paid", "Paid"), ("void", "Void")],
+        compute="_compute_bank_invoice_presentation", compute_sudo=True,
+        readonly=True, string="Bank Invoice Status", groups=INTERNAL_ORDER_GROUPS,
+    )
+
+    @api.depends(
+        "bank_invoice_ids", "bank_invoice_ids.invoice_number",
+        "bank_invoice_ids.pdf_filename", "bank_invoice_ids.issued_at",
+        "bank_invoice_ids.status",
+    )
+    def _compute_bank_invoice_presentation(self):
+        for order in self:
+            invoice = order.bank_invoice_ids[:1]
+            order.bank_invoice_filename_link = (
+                Markup('<a href="/trucalc/bank-invoices/%s/download">%s</a>')
+                % (invoice.id, escape(invoice.pdf_filename or invoice.invoice_number))
+                if invoice else False
+            )
+            order.bank_invoice_issued_at = invoice.issued_at if invoice else False
+            order.bank_invoice_status = invoice.status if invoice else False
 
     @api.depends(
         "reviewer_user_id", "lifecycle_event_ids.event_type",
@@ -1474,6 +1531,20 @@ class EvaluationOrder(models.Model):
         string="Bid Invitations",
         groups=INTERNAL_ORDER_GROUPS,
     )
+    declined_invitation_ids = fields.Many2many(
+        "trucalc.bid.invitation",
+        compute="_compute_declined_invitation_ids",
+        string="Declined Bid Responses",
+        readonly=True,
+        groups=INTERNAL_ORDER_GROUPS,
+    )
+
+    @api.depends("invitation_ids.state")
+    def _compute_declined_invitation_ids(self):
+        for order in self:
+            order.declined_invitation_ids = order.invitation_ids.filtered(
+                lambda invitation: invitation.state == "declined"
+            )
 
     bid_ids = fields.One2many(
         "trucalc.bid",
@@ -2126,10 +2197,10 @@ class EvaluationOrder(models.Model):
                 "service_area_id", "service_type", "state", "county",
                 "pricing_state_id", "pricing_county_area_id",
             }.intersection(vals)
-            and any(order.fee_locked_at for order in self)
+            and any(not order.is_internal_draft for order in self)
         ):
             raise AccessError(_(
-                "Order service and area are immutable after the fee is locked."
+                "Order service and area are immutable after submission."
             ))
         result = super().write(vals)
         return result

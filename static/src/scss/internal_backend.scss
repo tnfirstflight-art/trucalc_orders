@@ -68,16 +68,55 @@
         text-underline-offset: .12em;
     }
 
-    .o_notebook .nav-tabs .nav-link {
-        color: $o-gray-700;
+    .o_notebook_headers[data-trucalc-native-tabs="true"] {
+        display: none !important;
+    }
 
-        &.active {
-            border-color: $o-gray-300 $o-gray-300 $o-brand-primary;
-            border-bottom-width: .2rem;
-            background-color: rgba($o-brand-primary, .1);
-            color: $o-brand-primary;
-            font-weight: 600;
+    .o_trucalc_order_tab_navigation {
+        display: flex;
+        flex: 1 0 100%;
+        flex-wrap: wrap;
+        gap: .25rem;
+        min-width: 0;
+        padding-top: .25rem;
+        border-top: 1px solid $o-gray-300;
+        background: $o-view-background-color;
+    }
+
+    .o_trucalc_order_tab {
+        border: 1px solid transparent;
+        border-radius: $border-radius $border-radius 0 0;
+        padding: .5rem 1rem;
+        background-color: #d7e0ea;
+        color: #022f5b;
+
+        &:hover {
+            background-color: #b9c9db;
+            color: #022f5b;
         }
+
+        &:focus-visible {
+            outline: 3px solid $o-action;
+            outline-offset: -3px;
+        }
+
+        &[aria-selected="true"] {
+            border-color: #022f5b;
+            background-color: #022f5b;
+            color: #ffffff;
+            font-weight: 600;
+
+            &:hover {
+                background-color: #022f5b;
+                color: #ffffff;
+            }
+        }
+    }
+
+    .o_notebook_content {
+        scroll-margin-top: calc(
+            var(--trucalc-order-sticky-header-height, 0px) + .5rem
+        );
     }
 
     .o_trucalc_deliverable_head,
@@ -104,6 +143,43 @@
     .o_trucalc_deliverable_row .o_field_widget {
         min-width: 0;
         margin-bottom: 0;
+    }
+
+    .o_trucalc_bank_request_notes .o_field_text {
+        white-space: pre-wrap;
+    }
+
+    .o_trucalc_lifecycle_history {
+        width: 100%;
+
+        .o_list_table {
+            width: 100%;
+            table-layout: fixed;
+        }
+
+        .o_data_cell {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+    }
+
+    .o_trucalc_documents_section {
+        margin-top: 1rem;
+        border: 1px solid $o-gray-300;
+        border-radius: $border-radius;
+        background: $o-view-background-color;
+
+        > summary {
+            padding: .75rem 1rem;
+            color: $o-brand-primary;
+            cursor: pointer;
+            font-size: 1rem;
+            font-weight: 600;
+        }
+
+        > .o_trucalc_documents_content {
+            padding: 0 1rem 1rem;
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 from ast import literal_eval
+import base64
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -6,6 +7,7 @@ from pathlib import Path
 from lxml import etree
 
 from odoo import Command, fields
+from odoo.exceptions import AccessError
 from odoo.fields import Domain
 from odoo.tests import HttpCase, TransactionCase, tagged
 from odoo.tools.safe_eval import safe_eval
@@ -538,9 +540,8 @@ class TestInternalUXPassA(TransactionCase):
         self.assertEqual(
             [page.get("string") for page in arch.xpath("//notebook[1]/page")],
             [
-                "Request Details", "Engaged Vendor", "Review & Deliverables",
-                "Fee History", "Documents", "Vendor Responses",
-                "History / Notes",
+                "Request Details", "Vendor Responses", "Engaged Vendor",
+                "Fee History", "Review & Deliverables", "History",
             ],
         )
         self.assertFalse(arch.xpath(
@@ -612,10 +613,49 @@ class TestInternalUXPassA(TransactionCase):
         ))
         self.assertNotIn("View Bank", etree.tostring(request, encoding="unicode"))
         self.assertNotIn("View Requestor", etree.tostring(request, encoding="unicode"))
+        bank_notes = request.xpath(
+            ".//group[@string='Bank Request Notes']/field[@name='notes']"
+        )
+        self.assertEqual(len(bank_notes), 1)
+        self.assertEqual(bank_notes[0].get("readonly"), "1")
+
+        vendor_responses = pages["Vendor Responses"]
+        submitted = vendor_responses.xpath(
+            "./field[@name='bid_ids']"
+        )
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(
+            len(vendor_responses.xpath("./separator[@string='Submitted Bids']")),
+            1,
+        )
+        self.assertTrue(submitted[0].xpath(
+            ".//button[@name='action_select_bid']"
+        ))
+        declines = vendor_responses.xpath(
+            ".//group[@string='Declined Responses']"
+            "/field[@name='declined_invitation_ids']"
+        )
+        self.assertEqual(len(declines), 1)
+        self.assertEqual(
+            [node.get("name") for node in declines[0].xpath("./list/field")],
+            [
+                "round_number", "vendor_id", "state", "declined_at",
+                "decline_reason",
+            ],
+        )
+        self.assertFalse(declines[0].xpath(".//button"))
 
         engaged = pages["Engaged Vendor"]
         self.assertTrue(engaged.xpath(".//group[@string='Current Engagement']"))
-        self.assertTrue(engaged.xpath(".//field[@name='assigned_vendor_id']"))
+        vendor_field = engaged.xpath(".//field[@name='assigned_vendor_id']")[0]
+        self.assertEqual(vendor_field.get("readonly"), "1")
+        self.assertEqual(
+            vendor_field.get("widget"), "trucalc_order_context_profile_link",
+        )
+        self.assertEqual(
+            safe_eval(vendor_field.get("options"))["profile_action"],
+            "action_open_vendor_profile",
+        )
         self.assertTrue(engaged.xpath(".//field[@name='engagement_response_state']"))
         self.assertEqual(len(arch.xpath(
             "//group[@string='Current Engagement']"
@@ -650,6 +690,17 @@ class TestInternalUXPassA(TransactionCase):
                 "vendor_invoice_deliverable_status",
             ],
         )
+        bank_invoice = deliverables.xpath(
+            "./div[@name='bank_invoice_display']"
+        )[0]
+        self.assertEqual(
+            [node.get("name") for node in bank_invoice.xpath(".//field")],
+            [
+                "bank_invoice_filename_link", "bank_invoice_issued_at",
+                "bank_invoice_status",
+            ],
+        )
+        self.assertIn("Not yet generated", bank_invoice.itertext())
 
         fee_history = pages["Fee History"]
         pricing_fields = {
@@ -663,6 +714,37 @@ class TestInternalUXPassA(TransactionCase):
             "trucalc_fee",
         }.issubset(pricing_fields))
         self.assertNotIn("review_fee", pricing_fields)
+        self.assertFalse(fee_history.xpath(".//field[@name='bank_invoice_ids']"))
+
+        history = pages["History"]
+        self.assertFalse(history.xpath(".//field[@name='notes']"))
+        lifecycle = history.xpath(
+            ".//div[contains(@class, 'o_trucalc_lifecycle_history')]"
+            "/field[@name='lifecycle_event_ids']"
+        )
+        self.assertEqual(len(lifecycle), 1)
+        self.assertEqual(lifecycle[0].get("readonly"), "1")
+
+        documents = arch.xpath(
+            "./sheet/details[contains(@class, 'o_trucalc_documents_section')]"
+        )
+        self.assertEqual(len(documents), 1)
+        self.assertEqual(documents[0].get("open"), "open")
+        self.assertEqual(
+            documents[0].xpath("./summary")[0].text.strip(), "Documents",
+        )
+        self.assertEqual(len(documents[0].xpath(".//field[@name='document_ids']")), 1)
+        self.assertEqual(len(arch.xpath("//field[@name='document_ids']")), 1)
+        self.assertFalse(arch.xpath("//notebook//page[@string='Documents']"))
+        self.assertEqual(len(arch.xpath("./sheet/chatter")), 1)
+        self.assertFalse(arch.xpath("//notebook//chatter"))
+
+        status = arch.xpath("./header/field[@name='status'][@widget='statusbar']")
+        self.assertEqual(len(status), 1)
+        self.assertEqual(
+            status[0].get("statusbar_visible"),
+            "new,accepted,bid_requested,engaged,report_received,reviewer_assigned,under_review,completed",
+        )
 
         stylesheet = (
             Path(__file__).resolve().parents[1]
@@ -672,8 +754,16 @@ class TestInternalUXPassA(TransactionCase):
         self.assertIn("> .o_form_view_container > .o_control_panel", stylesheet)
         self.assertIn(".o_form_statusbar", stylesheet)
         self.assertIn("position: sticky", stylesheet)
-        self.assertIn(".o_notebook .nav-tabs .nav-link", stylesheet)
-        self.assertIn("&.active", stylesheet)
+        self.assertIn(".o_trucalc_order_tab_navigation", stylesheet)
+        self.assertIn(".o_trucalc_order_tab", stylesheet)
+        self.assertIn('[data-trucalc-native-tabs="true"]', stylesheet)
+        self.assertIn("--trucalc-order-sticky-header-height", stylesheet)
+        self.assertIn("background-color: #022f5b", stylesheet)
+        self.assertIn("background-color: #d7e0ea", stylesheet)
+        self.assertIn("background-color: #b9c9db", stylesheet)
+        self.assertIn(".o_trucalc_documents_section", stylesheet)
+        self.assertIn(".o_trucalc_lifecycle_history", stylesheet)
+        self.assertIn('&[aria-selected="true"]', stylesheet)
         self.assertIn(
             ".o_dialog:has(.o_trucalc_readonly_profile)", stylesheet,
         )
@@ -689,6 +779,10 @@ class TestInternalUXPassA(TransactionCase):
             "view_trucalc_order_requestor_profile_form": {
                 "requestor_profile_name", "requestor_profile_bank",
                 "requestor_profile_email", "requestor_profile_phone",
+            },
+            "view_trucalc_order_vendor_profile_form": {
+                "vendor_profile_name", "vendor_profile_email",
+                "vendor_profile_phone",
             },
         }
         for view_xmlid, expected_fields in expected_profile_fields.items():
@@ -707,6 +801,55 @@ class TestInternalUXPassA(TransactionCase):
             self.assertEqual(len(profile.xpath(
                 "//footer/button[@special='cancel'][@string='Close']"
             )), 1)
+
+    def test_declined_response_projection_excludes_other_invitation_states(self):
+        vendors = self.env["trucalc.vendor"].create([
+            {"name": "Internal UX Declined Vendor"},
+            {"name": "Internal UX Unanswered Vendor"},
+            {"name": "Internal UX Expired Vendor"},
+            {"name": "Internal UX Revoked Vendor"},
+        ])
+        self.env["trucalc.vendor.fee"].create([{
+            "vendor_id": vendor.id,
+            "service_type": "evaluation",
+            "fee": 125,
+        } for vendor in vendors])
+        declining_user = self.env["res.users"].with_context(
+            no_reset_password=True
+        ).create({
+            "name": "Internal UX Declining Vendor",
+            "login": "internal-ux-declining-vendor@example.test",
+            "email": "internal-ux-declining-vendor@example.test",
+            "group_ids": [Command.set([
+                self.env.ref("trucalc_orders.group_vendor_portal").id,
+            ])],
+            "trucalc_vendor_id": vendors[0].id,
+        })
+        order = self._order("Declined Responses")
+        order.with_user(self.admin).action_accept_request()
+        order.with_user(self.admin).action_request_vendor_bids(
+            vendors, fields.Datetime.now() + timedelta(days=2),
+        )
+        invitations = order.invitation_ids
+        declined = invitations.filtered(lambda item: item.vendor_id == vendors[0])
+        unanswered = invitations.filtered(lambda item: item.vendor_id == vendors[1])
+        expired = invitations.filtered(lambda item: item.vendor_id == vendors[2])
+        revoked = invitations.filtered(lambda item: item.vendor_id == vendors[3])
+        declined.with_user(declining_user).action_vendor_decline(
+            "Explicitly unavailable for this assignment"
+        )
+        expired.with_user(self.admin).action_set_response_deadline(
+            fields.Datetime.now() - timedelta(minutes=1)
+        )
+        revoked.with_user(self.admin).action_revoke()
+        order.invalidate_recordset([
+            "invitation_ids", "declined_invitation_ids",
+        ])
+        self.assertEqual(declined.state, "declined")
+        self.assertEqual(unanswered.state, "invited")
+        self.assertEqual(expired.state, "expired")
+        self.assertEqual(revoked.state, "revoked")
+        self.assertEqual(order.declined_invitation_ids, declined)
 
     def test_trucalc_fee_is_current_total_less_vendor_fee(self):
         order = self.env["trucalc.order"].new({
@@ -729,6 +872,70 @@ class TestInternalUXPassA(TransactionCase):
         self.assertEqual(order.requestor_profile_phone, "+44 20 7946 0958")
         self.assertEqual(self.company.phone, "3125550123 ext 8")
         self.assertEqual(requestor.phone, "+44 20 7946 0958")
+
+    def test_engaged_vendor_profile_is_order_scoped_and_readonly(self):
+        vendor, unrelated = self.env["trucalc.vendor"].create([
+            {
+                "name": "Engaged Profile Vendor",
+                "email": "engaged@example.test",
+                "phone": "3125550199",
+            },
+            {
+                "name": "Unrelated Profile Vendor",
+                "email": "unrelated@example.test",
+                "phone": "3125550188",
+            },
+        ])
+        order = self._order("Vendor Profile")
+        order._controlled_lifecycle_write({"assigned_vendor_id": vendor.id})
+        order._compute_order_context_profiles()
+        self.assertEqual(order.vendor_profile_name, vendor.name)
+        self.assertEqual(order.vendor_profile_email, vendor.email)
+        self.assertNotEqual(order.vendor_profile_name, unrelated.name)
+
+        action = order.with_user(self.admin).action_open_vendor_profile()
+        self.assertEqual(action["res_model"], "trucalc.order")
+        self.assertEqual(action["res_id"], order.id)
+        self.assertEqual(action["target"], "new")
+        profile = etree.fromstring(
+            self.env.ref("trucalc_orders.view_trucalc_order_vendor_profile_form")
+            .arch_db.encode()
+        )
+        self.assertEqual(profile.get("edit"), "false")
+        self.assertFalse(profile.xpath("//field[@name='assigned_vendor_id']"))
+        self.assertFalse(profile.xpath("//button[@name]"))
+
+        empty = self._order("No Vendor Profile")
+        with self.assertRaisesRegex(AccessError, "no engaged Vendor"):
+            empty.with_user(self.admin).action_open_vendor_profile()
+
+    def test_submitted_service_location_is_server_protected_without_fee_lock(self):
+        order = self._order("Legacy Missing Fee Lock")
+        self.assertFalse(order.fee_locked_at)
+        for actor in (self.admin, self.ops):
+            for values in (
+                {"state": "XX"},
+                {"county": "Changed"},
+                {"service_type": "appraisal"},
+                {"service_area_id": False},
+                {"pricing_state_id": False},
+                {"pricing_county_area_id": False},
+            ):
+                with self.assertRaisesRegex(AccessError, "after submission"):
+                    order.with_user(actor).write(values)
+
+        draft = self.env["trucalc.order"].with_user(self.admin).with_context(
+            trucalc_internal_draft_intake=True,
+            default_company_id=False,
+        ).create({})
+        draft.with_user(self.admin).write({
+            "state": "TN", "county": "Draft County",
+            "service_type": "evaluation",
+        })
+        self.assertEqual(
+            (draft.state, draft.county, draft.service_type),
+            ("TN", "Draft County", "evaluation"),
+        )
 
     def test_internal_home_action_and_backend_brand_contract(self):
         home_action = self.env.ref("trucalc_orders.action_trucalc_orders")
@@ -775,6 +982,7 @@ class TestInternalUXPassA(TransactionCase):
         self.assertNotIn("web._assets_backend_helpers", manifest["assets"])
         for asset in (
             "trucalc_orders/static/src/js/order_context_profile_link_field.js",
+            "trucalc_orders/static/src/js/order_sticky_tabs.js",
             "trucalc_orders/static/src/js/order_number_attention_field.js",
             "trucalc_orders/static/src/xml/order_context_profile_link_field.xml",
             "trucalc_orders/static/src/xml/order_number_attention_field.xml",
@@ -804,7 +1012,7 @@ class TestInternalUXPassA(TransactionCase):
             self.assertIn(required, styles)
         for forbidden in (
             ".o_trucalc_internal", ".o_action_manager", ".o_main_navbar",
-            ".o_web_client", ":root", "#022f5b", ".btn-primary",
+            ".o_web_client", ":root", ".btn-primary",
             ".btn-warning", ".btn-success", ".btn-danger",
         ):
             self.assertNotIn(forbidden, styles)
@@ -932,6 +1140,16 @@ class TestInternalUXPassABrowser(HttpCase):
         })
         cls.first = cls._order("Browser First", "2000-01-01")
         cls.second = cls._order("Browser Second", "2000-01-02")
+        cls.document_order = cls._order("Browser Documents", "2030-01-03")
+        cls.document_tag = cls.env["trucalc.document.tag"].with_user(
+            cls.admin
+        ).create({"name": "Internal UX Browser Document"})
+        cls.document = cls.env["trucalc.document"].with_user(cls.admin).create({
+            "order_id": cls.document_order.id,
+            "tag_id": cls.document_tag.id,
+            "filename": "Browser Supporting Document.pdf",
+            "attachment": base64.b64encode(b"phase 2.3 browser document"),
+        })
         cls.attention = cls._attention_order()
         cls.fee_outcome = cls._fee_outcome_order()
         cls.reviewer_order = cls._order("Browser Reviewer", "2030-01-01")
@@ -1373,30 +1591,53 @@ class TestInternalUXPassABrowser(HttpCase):
                     throw Error('Current workflow status is not usable');
                 }
 
-                const tabLinks = [...form.querySelectorAll(
-                    '.o_notebook_headers .nav-link'
-                )];
+                const navigation = form.querySelector(
+                    '.o_trucalc_order_tab_navigation'
+                );
+                if (!navigation || !statusbar.contains(navigation)) {
+                    throw Error('Order tab navigation is not inside the sticky header');
+                }
+                const tabLinks = [...navigation.querySelectorAll('[role="tab"]')];
                 const tabs = tabLinks.map(node => node.innerText.trim());
                 const expectedTabs = [
-                    'Request Details', 'Engaged Vendor', 'Review & Deliverables',
-                    'Fee History', 'Documents', 'Vendor Responses',
-                    'History / Notes',
+                    'Request Details', 'Vendor Responses', 'Engaged Vendor',
+                    'Fee History', 'Review & Deliverables', 'History',
                 ];
                 if (JSON.stringify(tabs) !== JSON.stringify(expectedTabs)) {
                     throw Error(`Unexpected tabs: ${tabs.join('|')}`);
                 }
-                const activeTab = tabLinks.find(node => node.classList.contains('active'));
-                const inactiveTab = tabLinks.find(node => !node.classList.contains('active'));
+                const activeTab = tabLinks.find(node => node.getAttribute('aria-selected') === 'true');
+                const inactiveTab = tabLinks.find(node => node.getAttribute('aria-selected') !== 'true');
                 const activeStyle = getComputedStyle(activeTab);
                 const inactiveStyle = getComputedStyle(inactiveTab);
-                if (activeStyle.color === inactiveStyle.color
-                    || activeStyle.backgroundColor === 'rgba(0, 0, 0, 0)'
-                    || parseFloat(activeStyle.borderBottomWidth) < 3
+                if (activeStyle.color !== 'rgb(255, 255, 255)'
+                    || activeStyle.backgroundColor !== 'rgb(2, 47, 91)'
+                    || inactiveStyle.color !== 'rgb(2, 47, 91)'
+                    || inactiveStyle.backgroundColor !== 'rgb(215, 224, 234)'
                     || activeStyle.fontWeight < 600) {
-                    throw Error('Active tab emphasis is not visually distinct');
+                    throw Error('TruCalc tab colors are not applied');
+                }
+                const nativeHeaders = form.querySelector('.o_notebook_headers');
+                if (getComputedStyle(nativeHeaders).display !== 'none') {
+                    throw Error('Native notebook navigation is still visibly duplicated');
                 }
                 if (form.innerText.includes('Operational State')) {
                     throw Error('Empty Operational State shell is still rendered');
+                }
+                if (tabs.includes('Documents')) {
+                    throw Error('Documents remains a notebook tab');
+                }
+                const documentsSection = form.querySelector(
+                    '.o_trucalc_documents_section'
+                );
+                const chatter = form.querySelector('.o-mail-Form-chatter, .o-mail-Chatter');
+                if (!documentsSection || !chatter
+                    || !(documentsSection.compareDocumentPosition(chatter)
+                        & Node.DOCUMENT_POSITION_FOLLOWING)) {
+                    throw Error('Persistent Documents section is not immediately before native chatter');
+                }
+                if (!documentsSection.dataset.trucalcDocumentsReady || documentsSection.open) {
+                    throw Error('Empty Documents section did not default collapsed');
                 }
 
                 const columns = [...form.querySelectorAll(
@@ -1431,13 +1672,20 @@ class TestInternalUXPassABrowser(HttpCase):
                     || !activePage.querySelector('[name="reviewer_user_id"]')) {
                     throw Error('Reviewer Information is not in Review & Deliverables');
                 }
-                if (activePage.querySelectorAll('.o_trucalc_deliverable_row').length !== 2) {
+                if (activePage.querySelectorAll('.o_trucalc_deliverable_row').length !== 3) {
                     throw Error('Compact deliverable rows are not in Review & Deliverables');
+                }
+                const bankInvoice = activePage.querySelector(
+                    '[name="bank_invoice_display"]'
+                );
+                if (!bankInvoice?.innerText.includes('Bank Invoice')
+                    || !bankInvoice.innerText.includes('Not yet generated')) {
+                    throw Error('Permanent empty Bank Invoice row is missing');
                 }
 
                 const spacer = document.createElement('div');
                 spacer.style.height = '1200px';
-                activePage.appendChild(spacer);
+                documentsSection.after(spacer);
                 let scrollHost = statusbar.parentElement;
                 while (scrollHost && scrollHost !== document.body) {
                     const style = getComputedStyle(scrollHost);
@@ -1458,10 +1706,31 @@ class TestInternalUXPassABrowser(HttpCase):
                 if (!identity.getClientRects().length) {
                     throw Error('Identity is not visible after vertical scroll');
                 }
+                if (!navigation.getClientRects().length
+                    || !statusbar.contains(navigation)) {
+                    throw Error('Order tab navigation is not visible in the sticky header');
+                }
                 if (!statusbar.querySelector('.o_arrow_button_current')?.getClientRects().length) {
                     throw Error('Workflow/status controls are not reachable after scroll');
                 }
                 spacer.remove();
+
+                for (const tabLink of tabLinks) {
+                    tabLink.click();
+                    await pause();
+                    const selected = form.querySelector('.tab-pane.active');
+                    if (tabLink.getAttribute('aria-selected') !== 'true' || !selected
+                        || !identity.getClientRects().length
+                        || !statusbar.querySelector('.o_arrow_button_current')?.getClientRects().length
+                        || !documentsSection.getClientRects().length) {
+                        throw Error(`Protected persistent shell disappeared on ${tabLink.innerText}`);
+                    }
+                    const selectedStyle = getComputedStyle(tabLink);
+                    if (selectedStyle.backgroundColor !== 'rgb(2, 47, 91)'
+                        || selectedStyle.color !== 'rgb(255, 255, 255)') {
+                        throw Error(`Active colors failed on ${tabLink.innerText}`);
+                    }
+                }
 
                 if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
                     throw Error('Order form page-level horizontal overflow');
@@ -1482,6 +1751,63 @@ class TestInternalUXPassABrowser(HttpCase):
             url, "document.documentElement.style.zoom = '2';" + code,
             login=self.admin.login,
             ready="!!document.querySelector('.o_trucalc_order_identity')",
+            timeout=90,
+        )
+
+    def test_order_documents_persistent_defaults(self):
+        empty_url = "/odoo/action-trucalc_orders.action_trucalc_orders/%s" % self.first.id
+        self.browser_size = "1366x768"
+        self.browser_js(
+            empty_url,
+            """
+                (async () => {
+                    const pause = () => new Promise(resolve => setTimeout(resolve, 250));
+                    const form = document.querySelector('.o_trucalc_order_form');
+                    const section = form.querySelector('.o_trucalc_documents_section');
+                    if (!section || section.open) {
+                        throw Error('Empty Documents section is not collapsed');
+                    }
+                    section.querySelector('summary').click();
+                    await pause();
+                    if (!section.open || !section.querySelector(
+                        'button[name="action_add_document"]'
+                    )?.getClientRects().length) {
+                        throw Error('Empty Documents section cannot expose upload action');
+                    }
+                    const header = form.querySelector('.o_form_statusbar');
+                    const vendorTab = [...form.querySelectorAll('[role="tab"]')].find(
+                        node => node.innerText.trim() === 'Vendor Responses'
+                    );
+                    vendorTab.click();
+                    await pause();
+                    if (!section.open || !section.getClientRects().length
+                        || !header.querySelector('.o_arrow_button_current')) {
+                        throw Error('Documents or protected header did not persist across tabs');
+                    }
+                    console.log('test successful');
+                })();
+            """,
+            login=self.admin.login,
+            ready="!!document.querySelector('.o_trucalc_documents_section[data-trucalc-documents-ready]')",
+            timeout=90,
+        )
+
+        document_url = "/odoo/action-trucalc_orders.action_trucalc_orders/%s" % self.document_order.id
+        self.browser_js(
+            document_url,
+            """
+                const section = document.querySelector('.o_trucalc_documents_section');
+                if (!section?.open) throw Error('Populated Documents section is not expanded');
+                if (!section.innerText.includes('Browser Supporting Document.pdf')) {
+                    throw Error('Supporting document is not visible');
+                }
+                if (document.querySelectorAll('.o_trucalc_documents_section').length !== 1) {
+                    throw Error('Documents interface is duplicated');
+                }
+                console.log('test successful');
+            """,
+            login=self.admin.login,
+            ready="!!document.querySelector('.o_trucalc_documents_section[data-trucalc-documents-ready]')",
             timeout=90,
         )
 
@@ -1567,6 +1893,61 @@ class TestInternalUXPassABrowser(HttpCase):
         self.browser_js(
             url, "document.documentElement.style.zoom = '2';" + code,
             login=self.reviewer.login,
+            ready="!!document.querySelector('.o_trucalc_order_identity')",
+            timeout=90,
+        )
+
+    def test_engaged_vendor_opens_readonly_profile_modal(self):
+        url = "/odoo/action-trucalc_orders.action_trucalc_orders/%s" % (
+            self.attention.id,
+        )
+        self.browser_js(
+            url,
+            """
+                (async () => {
+                    const pause = () => new Promise(resolve => setTimeout(resolve, 300));
+                    const form = document.querySelector('.o_form_view.o_trucalc_order_form');
+                    const tab = [...form.querySelectorAll('.o_trucalc_order_tab_navigation [role="tab"]')]
+                        .find(node => node.innerText.trim() === 'Engaged Vendor');
+                    tab.click();
+                    await pause();
+                    const field = form.querySelector('[name="assigned_vendor_id"]');
+                    const link = field?.querySelector('.o_trucalc_context_profile_link');
+                    if (!link || link.innerText.trim() !== 'Internal UX Browser Vendor') {
+                        throw Error('Exact engaged Vendor is not the profile link');
+                    }
+                    if (field.querySelector('a[href]')) {
+                        throw Error('Engaged Vendor still navigates to a maintenance form');
+                    }
+                    const beforeUrl = window.location.href;
+                    link.click();
+                    await pause();
+                    const modal = document.querySelector(
+                        '.o_dialog .o_form_view.o_trucalc_readonly_profile'
+                    );
+                    if (!modal || !modal.innerText.includes('Internal UX Browser Vendor')) {
+                        throw Error('Vendor profile modal did not open');
+                    }
+                    if (modal.querySelector(
+                        '.o_form_button_edit, .o_form_button_create, '
+                        + '.o_form_button_save, .o_form_button_cancel'
+                    )) {
+                        throw Error('Vendor profile exposes a write path');
+                    }
+                    const dialog = modal.closest('.o_dialog');
+                    const close = [...dialog.querySelectorAll('button')].find(
+                        node => node.innerText.trim() === 'Close'
+                    );
+                    if (!close) throw Error('Vendor profile has no Close action');
+                    close.click();
+                    await pause();
+                    if (window.location.href !== beforeUrl || !tab.classList.contains('active')) {
+                        throw Error('Closing Vendor profile did not preserve Order context');
+                    }
+                    console.log('test successful');
+                })();
+            """,
+            login=self.admin.login,
             ready="!!document.querySelector('.o_trucalc_order_identity')",
             timeout=90,
         )

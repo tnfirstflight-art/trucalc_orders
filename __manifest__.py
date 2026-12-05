@@ -1,6 +1,6 @@
 {
     'name': 'TruCalc Orders',
-    'version': '1.52',
+    'version': '1.53',
     'author': 'TruCalc',
     'license': 'LGPL-3',
     'category': 'Services',
@@ -71,6 +71,8 @@
             'trucalc_orders/static/src/js/order_context_profile_link_field.js',
             'trucalc_orders/static/src/js/order_number_attention_field.js',
             'trucalc_orders/static/src/js/order_status_badge_field.js',
+            'trucalc_orders/static/src/js/order_documents_section.js',
+            'trucalc_orders/static/src/js/order_sticky_tabs.js',
             'trucalc_orders/static/src/js/internal_company_selector.js',
             'trucalc_orders/static/src/scss/vendor_responses.scss',
             'trucalc_orders/static/src/scss/internal_backend.scss',

@@ -437,10 +437,14 @@ class TestPricingArchitecture(TransactionCase):
                 f"//div[@name='{lower_surface}']"
             )), 1)
         for page in (
-            "Request Details", "Engaged Vendor", "Review & Deliverables",
-            "Fee History", "Documents", "Vendor Responses", "History / Notes",
+            "Request Details", "Vendor Responses", "Engaged Vendor",
+            "Fee History", "Review & Deliverables", "History",
         ):
             self.assertEqual(len(arch.xpath(f"//page[@string='{page}']")), 1)
+        self.assertFalse(arch.xpath("//page[@string='Documents']"))
+        self.assertEqual(len(arch.xpath(
+            "//details[contains(@class, 'o_trucalc_documents_section')]"
+        )), 1)
         inspection = arch.xpath("//group[@string='Contact']")[0]
         pricing = arch.xpath("//group[@string='Pricing Summary']")[0]
         workflow = arch.xpath("//group[@string='Current Engagement']")[0]
@@ -606,7 +610,13 @@ class TestPricingArchitecture(TransactionCase):
             "base_fee": 600,
             "active": False,
         })
-        form = Form(self.env["trucalc.order"].with_user(self.admin))
+        form = Form(
+            self.env["trucalc.order"].with_user(self.admin).with_context(
+                trucalc_internal_draft_intake=True,
+                default_company_id=False,
+                default_status="draft",
+            )
+        )
         form.borrower = "Selector"
         form.property_address = "4 Selector Way"
         form.due_date = fields.Date.add(fields.Date.today(), days=10)
