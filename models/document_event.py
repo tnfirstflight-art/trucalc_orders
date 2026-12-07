@@ -26,6 +26,8 @@ class TruCalcDocumentEvent(models.Model):
     new_visible_before_engagement = fields.Boolean(readonly=True)
     prior_visible_after_engagement = fields.Boolean(readonly=True)
     new_visible_after_engagement = fields.Boolean(readonly=True)
+    prior_visible_to_bank = fields.Boolean(readonly=True)
+    new_visible_to_bank = fields.Boolean(readonly=True)
     trucalc_notification_worthy = fields.Boolean(readonly=True, index=True)
     vendor_notification_worthy = fields.Boolean(readonly=True, index=True)
     vendor_id = fields.Many2one("trucalc.vendor", readonly=True, ondelete="restrict")

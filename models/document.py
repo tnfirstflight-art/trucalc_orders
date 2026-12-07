@@ -54,6 +54,14 @@ class TrucalcDocument(models.Model):
     )
     visible_before_engagement = fields.Boolean(default=False)
     visible_after_engagement = fields.Boolean(default=False)
+    visible_to_bank = fields.Boolean(
+        string="Visible to Bank", default=False, index=True,
+        help=(
+            "Bank-origin documents are always visible to their originating Bank "
+            "and cannot be hidden. TruCalc-origin documents are private until an "
+            "authorized TruCalc user enables Bank sharing."
+        ),
+    )
     active = fields.Boolean(default=True, required=True, readonly=True, index=True)
     deleted_at = fields.Datetime(readonly=True, index=True)
     deleted_by_id = fields.Many2one("res.users", readonly=True, ondelete="restrict")
@@ -117,7 +125,7 @@ class TrucalcDocument(models.Model):
         protected = {
             "company_id", "origin", "originating_bank_id", "uploaded_by",
             "upload_date", "active", "deleted_at", "deleted_by_id",
-            "visible_before_engagement", "visible_after_engagement",
+            "visible_before_engagement", "visible_after_engagement", "visible_to_bank",
         }
         vals = {key: value for key, value in vals.items() if key not in protected}
         vals.update({
@@ -125,6 +133,7 @@ class TrucalcDocument(models.Model):
             "originating_bank_id": bank.id if bank else False,
             "uploaded_by": actor.id, "upload_date": fields.Datetime.now(),
             "visible_before_engagement": False, "visible_after_engagement": False,
+            "visible_to_bank": origin == "bank",
             "active": True,
         })
         return vals
@@ -217,6 +226,8 @@ class TrucalcDocument(models.Model):
             new_visible_before_engagement=False,
             prior_visible_after_engagement=document.visible_after_engagement,
             new_visible_after_engagement=False,
+            prior_visible_to_bank=document.visible_to_bank,
+            new_visible_to_bank=False,
         )
         super(TrucalcDocument, document).write({
             "attachment": False,
@@ -225,6 +236,7 @@ class TrucalcDocument(models.Model):
             "deleted_by_id": actor.id,
             "visible_before_engagement": False,
             "visible_after_engagement": False,
+            "visible_to_bank": False,
         })
         return True
 
@@ -256,6 +268,7 @@ class TrucalcDocument(models.Model):
 
     def write(self, vals):
         self._require_manager()
+        self._lock_for_visibility_write()
         forbidden = {
             "name", "attachment", "filename", "order_id", "company_id", "origin",
             "originating_bank_id", "uploaded_by", "upload_date", "active",
@@ -263,37 +276,56 @@ class TrucalcDocument(models.Model):
         }
         if forbidden & vals.keys():
             raise AccessError(_("Document content, filename, ownership, and provenance are immutable."))
-        allowed = {"tag_id", "visible_before_engagement", "visible_after_engagement"}
+        allowed = {
+            "tag_id", "visible_before_engagement", "visible_after_engagement",
+            "visible_to_bank",
+        }
         if set(vals) - allowed:
             raise AccessError(_("The requested document change is not authorized."))
         for document in self:
+            if (
+                "visible_to_bank" in vals and document.origin == "bank"
+                and not bool(vals["visible_to_bank"])
+            ):
+                raise AccessError(_(
+                    "Bank-origin documents must remain visible to their originating Bank."
+                ))
             changes = {}
             if "tag_id" in vals and vals["tag_id"] != document.tag_id.id:
                 tag = self.env["trucalc.document.tag"].sudo().browse(vals["tag_id"]).exists()
                 if not tag or not tag.active:
                     raise ValidationError(_("Select an active Document Tag."))
                 changes["tag_id"] = (document.tag_id, tag)
-            for field_name in ("visible_before_engagement", "visible_after_engagement"):
+            for field_name in (
+                "visible_to_bank", "visible_before_engagement",
+                "visible_after_engagement",
+            ):
                 if field_name in vals and bool(vals[field_name]) != bool(document[field_name]):
                     changes[field_name] = (bool(document[field_name]), bool(vals[field_name]))
             if not changes:
                 continue
             old_before = document.visible_before_engagement
             old_after = document.visible_after_engagement
+            old_bank = document.visible_to_bank
             super(TrucalcDocument, document).write(vals)
             if "tag_id" in changes:
                 old_tag, _new_tag = changes["tag_id"]
                 self.env["trucalc.document.event"]._log_document_event(
                     document, "tag_changed", self.env.user, prior_tag_id=old_tag.id
                 )
-            if any(key in changes for key in ("visible_before_engagement", "visible_after_engagement")):
+            if any(key in changes for key in (
+                "visible_to_bank", "visible_before_engagement",
+                "visible_after_engagement",
+            )):
                 engagement, authorization = document._accepted_engagement_context()
                 newly_accessible = bool(
                     not old_after and document.visible_after_engagement
                     and engagement and authorization
                 )
-                self.env["trucalc.document.event"]._log_document_event(
+                visibility_event = self.env["trucalc.document.event"]._log_document_event(
                     document, "visibility_changed", self.env.user,
+                    prior_visible_to_bank=old_bank,
+                    new_visible_to_bank=document.visible_to_bank,
                     prior_visible_before_engagement=old_before,
                     new_visible_before_engagement=document.visible_before_engagement,
                     prior_visible_after_engagement=old_after,
@@ -304,7 +336,35 @@ class TrucalcDocument(models.Model):
                     engagement_id=engagement.id if newly_accessible else False,
                     bidding_round=document.order_id.bidding_round if newly_accessible else 0,
                 )
+                if (
+                    not old_bank and document.visible_to_bank
+                    and document.origin == "trucalc" and document.active
+                ):
+                    self.env[
+                        "trucalc.notification.delivery"
+                    ]._capture_document_share_intent(
+                        visibility_event, document.order_id.requestor_id,
+                    )
         return True
+
+    def _lock_for_visibility_write(self):
+        """Serialize visibility transitions so each committed share has one event."""
+        documents = self.sudo().sorted("id")
+        if not documents:
+            return documents
+        documents.flush_recordset([
+            "visible_to_bank", "visible_before_engagement",
+            "visible_after_engagement", "active", "origin",
+        ])
+        self.env.cr.execute(
+            "SELECT id FROM trucalc_document WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+            (documents.ids,),
+        )
+        documents.invalidate_recordset([
+            "visible_to_bank", "visible_before_engagement",
+            "visible_after_engagement", "active", "origin",
+        ])
+        return documents
 
     def action_controlled_delete(self):
         self._require_manager()
@@ -317,6 +377,8 @@ class TrucalcDocument(models.Model):
                 new_visible_before_engagement=False,
                 prior_visible_after_engagement=document.visible_after_engagement,
                 new_visible_after_engagement=False,
+                prior_visible_to_bank=document.visible_to_bank,
+                new_visible_to_bank=False,
             )
             super(TrucalcDocument, document).write({
                 "attachment": False, "active": False,
@@ -324,6 +386,7 @@ class TrucalcDocument(models.Model):
                 "deleted_by_id": self.env.user.id,
                 "visible_before_engagement": False,
                 "visible_after_engagement": False,
+                "visible_to_bank": False,
             })
         return {"type": "ir.actions.client", "tag": "reload"}
 
@@ -382,3 +445,36 @@ class TrucalcDocument(models.Model):
                 return self.browse()
             return self.sudo().search(base + [("visible_after_engagement", "=", True)])
         return self.browse()
+
+    @api.model
+    @api.private
+    def _bank_authorized_documents(self, order, bank, actor):
+        """Return the exact supporting documents this Bank actor may access."""
+        order = order.sudo().exists()
+        bank = bank.sudo().exists()
+        actor = actor.sudo().with_context(active_test=False).exists()
+        if (
+            len(order) != 1 or len(bank) != 1 or len(actor) != 1
+            or not actor.active or not actor._trucalc_has_bank_role()
+            or not bank.trucalc_bank_active or order.company_id != bank
+        ):
+            return self.browse()
+        try:
+            if actor._trucalc_bank_identity() != bank:
+                return self.browse()
+        except AccessError:
+            return self.browse()
+        try:
+            order.with_user(actor).check_access("read")
+        except AccessError:
+            return self.browse()
+        return self.sudo().search([
+            ("order_id", "=", order.id),
+            ("active", "=", True),
+            ("visible_to_bank", "=", True),
+            "|",
+            "&", ("origin", "=", "bank"),
+            ("originating_bank_id", "=", bank.id),
+            "&", ("origin", "=", "trucalc"),
+            ("originating_bank_id", "=", False),
+        ])

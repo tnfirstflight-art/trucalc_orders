@@ -42,6 +42,8 @@
                             <field name="recipient_user_id" string="Original Requestor"/>
                             <field name="notification_type"/>
                             <field name="channel"/>
+                            <field name="event_id" invisible="not event_id"/>
+                            <field name="document_event_id" invisible="not document_event_id"/>
                         </group>
                         <group>
                             <field name="enqueued_at"/>

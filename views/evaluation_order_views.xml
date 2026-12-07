@@ -608,6 +608,10 @@
                                     <field name="tag_id" widget="many2one_autosave"
                                            domain="[('active', '=', True)]"
                                            options="{'no_create': True, 'no_create_edit': True, 'no_open': True}" readonly="parent.status in ('completed', 'cancelled', 'declined')"/>
+                                    <field name="origin" string="Uploaded By" readonly="1"/>
+                                    <field name="visible_to_bank" widget="boolean_toggle"
+                                           options="{'autosave': True}"
+                                           readonly="origin == 'bank' or parent.status in ('completed', 'cancelled', 'declined')"/>
                                     <field name="visible_before_engagement" widget="boolean_toggle"
                                            options="{'autosave': True}" readonly="parent.status in ('completed', 'cancelled', 'declined')"/>
                                     <field name="visible_after_engagement" widget="boolean_toggle"

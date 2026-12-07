@@ -17,6 +17,7 @@ from odoo.exceptions import AccessError, ValidationError
 _logger = logging.getLogger(__name__)
 
 NOTIFICATION_TYPE = "bank.order.completed.v1"
+DOCUMENT_SHARE_NOTIFICATION_TYPE = "bank.supporting_document.shared.v1"
 CHANNEL_EMAIL = "email"
 PARAM_CAPTURE = "trucalc_orders.notifications.phase_a_capture_enabled"
 PARAM_DISPATCH = "trucalc_orders.notifications.phase_a_dispatch_enabled"
@@ -24,7 +25,16 @@ PARAM_ACTIVATION = "trucalc_orders.notifications.phase_a_activation_at"
 PARAM_FROM = "trucalc_orders.notifications.from_email"
 PARAM_REPLY_TO = "trucalc_orders.notifications.reply_to"
 PARAM_ALLOWED_HOST = "trucalc_orders.notifications.allowed_host"
+PARAM_DOCUMENT_SHARE_CAPTURE = (
+    "trucalc_orders.notifications.document_share_capture_enabled"
+)
+PARAM_DOCUMENT_SHARE_ACTIVATION = (
+    "trucalc_orders.notifications.document_share_activation_at"
+)
 TEMPLATE_XMLID = "trucalc_orders.mail_template_bank_order_completed_v1"
+DOCUMENT_SHARE_TEMPLATE_XMLID = (
+    "trucalc_orders.mail_template_bank_supporting_document_shared_v1"
+)
 
 STATE_SELECTION = [
     ("pending", "Pending"),
@@ -38,6 +48,7 @@ STATE_SELECTION = [
 
 FAILURE_CATEGORY_SELECTION = [
     ("recipient_inactive", "Recipient Inactive"),
+    ("recipient_missing", "Original Requestor Missing"),
     ("recipient_role_changed", "Recipient Role Changed"),
     ("recipient_bank_changed", "Recipient Bank Changed"),
     ("recipient_no_access", "Recipient Lost Order Access"),
@@ -46,6 +57,9 @@ FAILURE_CATEGORY_SELECTION = [
     ("tenant_mismatch", "Tenant Mismatch"),
     ("bank_inactive", "Bank Inactive"),
     ("event_integrity", "Event Integrity Failure"),
+    ("document_unavailable", "Supporting Document Unavailable"),
+    ("document_visibility_revoked", "Bank Visibility Revoked"),
+    ("share_episode_stale", "Share Episode Superseded"),
     ("template_contract", "Template Contract Failure"),
     ("sender_configuration", "Sender Configuration Failure"),
     ("portal_configuration", "Portal Configuration Failure"),
@@ -113,8 +127,11 @@ class NotificationDelivery(models.Model):
         default=CHANNEL_EMAIL, index=True,
     )
     event_id = fields.Many2one(
-        "trucalc.order.lifecycle.event", required=True, readonly=True,
+        "trucalc.order.lifecycle.event", readonly=True,
         index=True, ondelete="restrict",
+    )
+    document_event_id = fields.Many2one(
+        "trucalc.document.event", readonly=True, index=True, ondelete="restrict",
     )
     order_id = fields.Many2one(
         "trucalc.order", required=True, readonly=True, index=True,
@@ -125,7 +142,7 @@ class NotificationDelivery(models.Model):
         ondelete="restrict",
     )
     recipient_user_id = fields.Many2one(
-        "res.users", required=True, readonly=True, index=True,
+        "res.users", readonly=True, index=True,
         ondelete="restrict",
     )
     order_number = fields.Char(required=True, readonly=True, index=True)
@@ -179,8 +196,14 @@ class NotificationDelivery(models.Model):
     )
 
     _identity_unique = models.UniqueIndex(
-        "(notification_type, event_id, recipient_user_id, channel)",
+        "(notification_type, event_id, recipient_user_id, channel) "
+        "WHERE event_id IS NOT NULL",
         "This notification event and recipient already have a delivery.",
+    )
+    _document_identity_unique = models.UniqueIndex(
+        "(notification_type, document_event_id, recipient_user_id, channel) "
+        "WHERE document_event_id IS NOT NULL AND recipient_user_id IS NOT NULL",
+        "This document-sharing event and recipient already have a delivery.",
     )
     _idempotency_unique = models.Constraint(
         "UNIQUE(idempotency_key)",
@@ -227,7 +250,8 @@ class NotificationDelivery(models.Model):
                 delivery.portal_url = False
 
     @api.constrains(
-        "notification_type", "channel", "event_id", "order_id", "company_id",
+        "notification_type", "channel", "event_id", "document_event_id",
+        "order_id", "company_id",
         "recipient_user_id", "order_number", "idempotency_key",
     )
     def _check_provenance(self):
@@ -261,11 +285,20 @@ class NotificationDelivery(models.Model):
     def _registry(self):
         return {
             NOTIFICATION_TYPE: {
+                "source_model": "order",
                 "source_event": "order_completed",
                 "channel": CHANNEL_EMAIL,
                 "template": TEMPLATE_XMLID,
                 "resolver": "_resolve_bank_order_completed_v1",
                 "mandatory": True,
+            },
+            DOCUMENT_SHARE_NOTIFICATION_TYPE: {
+                "source_model": "document",
+                "source_event": "visibility_changed",
+                "channel": CHANNEL_EMAIL,
+                "template": DOCUMENT_SHARE_TEMPLATE_XMLID,
+                "resolver": "_resolve_bank_supporting_document_shared_v1",
+                "mandatory": False,
             },
         }
 
@@ -283,40 +316,61 @@ class NotificationDelivery(models.Model):
 
     @api.model
     @api.private
-    def _activation_at(self):
-        raw = self._parameter(PARAM_ACTIVATION)
+    def _activation_at(self, key=PARAM_ACTIVATION):
+        raw = self._parameter(key)
         if not raw:
             return False
         try:
             return fields.Datetime.to_datetime(raw)
         except (TypeError, ValueError):
-            _logger.error("Phase A notification activation timestamp is invalid.")
+            _logger.error("Notification activation timestamp is invalid for %s.", key)
             return False
 
     @api.private
     def _validate_static_provenance(self):
         self.ensure_one()
-        event = self.event_id.sudo()
         order = self.order_id.sudo()
         spec = self._registry().get(self.notification_type)
         if (
             not spec or self.channel != spec["channel"]
-            or event.event_type != spec["source_event"]
-            or event.order_id != order or event.stable_order_id != order.id
-            or event.company_id != self.company_id
             or order.company_id != self.company_id
             or self.recipient_user_id != order.requestor_id
             or self.order_number != order.order_number
             or not self.idempotency_key
         ):
             raise ValidationError(_("Notification delivery provenance is invalid."))
+        if spec["source_model"] == "order":
+            event = self.event_id.sudo()
+            valid = (
+                event and not self.document_event_id
+                and event.event_type == spec["source_event"]
+                and event.order_id == order and event.stable_order_id == order.id
+                and event.company_id == self.company_id
+                and bool(self.recipient_user_id)
+            )
+        else:
+            event = self.document_event_id.sudo()
+            document = event.document_id.sudo().with_context(active_test=False)
+            valid = (
+                event and not self.event_id
+                and event.event_type == spec["source_event"]
+                and event.order_id == order and event.company_id == self.company_id
+                and event.stable_document_id == document.id
+                and document.order_id == order
+                and event.origin == "trucalc"
+                and not event.prior_visible_to_bank
+                and event.new_visible_to_bank
+            )
+        if not valid:
+            raise ValidationError(_("Notification delivery source provenance is invalid."))
         return True
 
     @api.model
     @api.private
-    def _idempotency_key(self, event, recipient):
+    def _idempotency_key(self, event, recipient, notification_type=NOTIFICATION_TYPE):
         return "%s:%s:%s:%s" % (
-            NOTIFICATION_TYPE, event.id, recipient.id, CHANNEL_EMAIL,
+            notification_type, event.id, recipient.id if recipient else 0,
+            CHANNEL_EMAIL,
         )
 
     @api.model
@@ -366,6 +420,109 @@ class NotificationDelivery(models.Model):
                 raise
             existing._validate_static_provenance()
             return existing
+
+    @api.model
+    @api.private
+    def _validate_document_share_event(self, event):
+        event = event.sudo().exists()
+        document = event.document_id.sudo().with_context(active_test=False).exists()
+        if (
+            len(event) != 1 or event.event_type != "visibility_changed"
+            or len(document) != 1 or event.stable_document_id != document.id
+            or event.order_id != document.order_id
+            or event.company_id != document.company_id
+            or event.origin != "trucalc" or document.origin != "trucalc"
+            or event.originating_bank_id or document.originating_bank_id
+            or event.prior_visible_to_bank or not event.new_visible_to_bank
+            or not document.active or not document.visible_to_bank
+            or document.order_id.company_id.trucalc_is_bank is not True
+        ):
+            raise ValidationError(_(
+                "Document-sharing notification source provenance is invalid."
+            ))
+        return event
+
+    @api.model
+    @api.private
+    def _get_or_create_document_share_delivery(
+        self, event, recipient, suppression=False,
+    ):
+        event = self._validate_document_share_event(event)
+        recipient = recipient.sudo().with_context(active_test=False).exists() \
+            if recipient else self.env["res.users"].browse()
+        if len(recipient) > 1:
+            raise NotificationCaptureError("ambiguous document-share recipient")
+        order = event.order_id.sudo()
+        identity = self._idempotency_key(
+            event, recipient, DOCUMENT_SHARE_NOTIFICATION_TYPE,
+        )
+        domain = [("idempotency_key", "=", identity)]
+        existing = self.sudo().search(domain, limit=1)
+        if existing:
+            existing._validate_static_provenance()
+            return existing
+        now = fields.Datetime.now()
+        state = suppression.terminal if suppression else "pending"
+        values = {
+            "notification_type": DOCUMENT_SHARE_NOTIFICATION_TYPE,
+            "schema_version": 1,
+            "template_version": 1,
+            "channel": CHANNEL_EMAIL,
+            "document_event_id": event.id,
+            "order_id": order.id,
+            "company_id": order.company_id.id,
+            "recipient_user_id": recipient.id or False,
+            "order_number": order.order_number,
+            "idempotency_key": identity,
+            "state": state,
+            "enqueued_at": now,
+            "next_attempt_at": False if suppression else now,
+            "failure_category": suppression.category if suppression else False,
+            "failure_stage": suppression.stage if suppression else False,
+            "finalized_at": now if suppression else False,
+        }
+        try:
+            with self.env.cr.savepoint():
+                delivery = self._controlled_create(values)
+                if suppression:
+                    delivery._append_audit(
+                        "skipped", False, state, category=suppression.category,
+                    )
+                else:
+                    delivery._append_audit("enqueued", False, "pending")
+                return delivery
+        except errors.UniqueViolation:
+            existing = self.sudo().search(domain, limit=1)
+            if not existing:
+                raise
+            existing._validate_static_provenance()
+            return existing
+
+    @api.model
+    @api.private
+    def _capture_document_share_intent(self, event, original_recipient):
+        if not self._flag(PARAM_DOCUMENT_SHARE_CAPTURE):
+            return self.browse()
+        activation_at = self._activation_at(PARAM_DOCUMENT_SHARE_ACTIVATION)
+        if not activation_at:
+            return self.browse()
+        event = self._validate_document_share_event(event)
+        if event.event_at < activation_at:
+            return self.browse()
+        recipient = original_recipient.sudo().with_context(
+            active_test=False,
+        ).exists() if original_recipient else self.env["res.users"].browse()
+        suppression = False
+        if not recipient:
+            suppression = NotificationResolutionError("recipient_missing")
+        else:
+            try:
+                self._resolve_bank_recipient(event.order_id, recipient)
+            except NotificationResolutionError as error:
+                suppression = error
+        return self._get_or_create_document_share_delivery(
+            event, recipient, suppression=suppression,
+        )
 
     @api.model
     @api.private
@@ -484,7 +641,19 @@ class NotificationDelivery(models.Model):
             raise NotificationResolutionError(
                 "event_integrity", terminal="permanent_failure",
             )
-        recipient = delivery.recipient_user_id.sudo().with_context(active_test=False).exists()
+        return delivery._resolve_bank_recipient(
+            order, delivery.recipient_user_id,
+        )
+
+    @api.model
+    @api.private
+    def _resolve_bank_recipient(self, order, recipient):
+        order = order.sudo().exists()
+        recipient = recipient.sudo().with_context(active_test=False).exists()
+        if len(order) != 1:
+            raise NotificationResolutionError(
+                "event_integrity", terminal="permanent_failure",
+            )
         if not recipient or not recipient.active:
             raise NotificationResolutionError("recipient_inactive")
         if recipient != order.requestor_id:
@@ -512,6 +681,45 @@ class NotificationDelivery(models.Model):
         if email != login:
             raise NotificationResolutionError("recipient_email_missing")
         return {"recipient": recipient, "bank": bank, "email": email}
+
+    @api.private
+    def _resolve_bank_supporting_document_shared_v1(self):
+        self.ensure_one()
+        try:
+            self._validate_static_provenance()
+        except ValidationError as error:
+            raise NotificationResolutionError(
+                "event_integrity", terminal="permanent_failure",
+            ) from error
+        delivery = self.sudo()
+        event = delivery.document_event_id.sudo()
+        document = event.document_id.sudo().with_context(active_test=False).exists()
+        if len(document) != 1 or not document.active or not document.attachment:
+            raise NotificationResolutionError("document_unavailable")
+        if not document.visible_to_bank:
+            raise NotificationResolutionError("document_visibility_revoked")
+        latest_bank_transition = self.env["trucalc.document.event"].sudo().search([
+            ("document_id", "=", document.id),
+            ("event_type", "=", "visibility_changed"),
+            "|",
+            "&", ("prior_visible_to_bank", "=", False),
+            ("new_visible_to_bank", "=", True),
+            "&", ("prior_visible_to_bank", "=", True),
+            ("new_visible_to_bank", "=", False),
+        ], order="event_at desc, id desc", limit=1)
+        if latest_bank_transition != event:
+            raise NotificationResolutionError("share_episode_stale")
+        authorized = self.env[
+            "trucalc.document"
+        ]._bank_authorized_documents(
+            delivery.order_id, delivery.company_id,
+            delivery.recipient_user_id,
+        ).filtered(lambda item: item.id == document.id)
+        if len(authorized) != 1:
+            raise NotificationResolutionError("recipient_no_access")
+        return delivery._resolve_bank_recipient(
+            delivery.order_id, delivery.recipient_user_id,
+        )
 
     @api.model
     @api.private
@@ -697,7 +905,12 @@ class NotificationDelivery(models.Model):
         if delivery.state != "processing" or not delivery.claim_token:
             raise ValidationError(_("Notification claim is no longer valid."))
         try:
-            resolved = delivery._resolve_bank_order_completed_v1()
+            spec = delivery._registry().get(delivery.notification_type)
+            if not spec:
+                raise NotificationResolutionError(
+                    "event_integrity", terminal="permanent_failure",
+                )
+            resolved = getattr(delivery, spec["resolver"])()
             sender = delivery._sender_configuration()
             portal_url = delivery._trusted_portal_url()
         except NotificationResolutionError as error:
@@ -713,7 +926,7 @@ class NotificationDelivery(models.Model):
                 ))
                 return self.env["mail.mail"].browse()
         else:
-            template = self.env.ref(TEMPLATE_XMLID).sudo().with_context(
+            template = self.env.ref(spec["template"]).sudo().with_context(
                 trucalc_portal_url=portal_url,
             )
             mail_id = template.send_mail(

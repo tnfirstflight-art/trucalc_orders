@@ -26,5 +26,30 @@
             </field>
             <field name="auto_delete" eval="False"/>
         </record>
+        <record id="mail_template_bank_supporting_document_shared_v1" model="mail.template">
+            <field name="name">TruCalc: Bank Supporting Document Shared v1</field>
+            <field name="model_id" ref="model_trucalc_notification_delivery"/>
+            <field name="subject">TruCalc — Supporting document available for {{ object.order_number }}</field>
+            <field name="description">Supporting-document availability notice for the eligible original Bank Requestor</field>
+            <field name="body_html" type="html">
+<div style="margin:0;padding:24px;background:#f5f7fa;font-family:Arial,sans-serif;color:#243447">
+  <div style="max-width:600px;margin:auto;background:#ffffff;padding:32px;border-radius:8px">
+    <h2 style="margin-top:0;color:#022f5b">A supporting document is available</h2>
+    <p>Hello,</p>
+    <p>A supporting document is now available for TruCalc Order <strong><t t-out="object.order_number"/></strong>.</p>
+    <p>Sign in to your TruCalc Bank Portal to view the authorized Order documents.</p>
+    <div style="margin:24px 0;text-align:center">
+      <a t-att-href="object.portal_url"
+         style="display:inline-block;padding:12px 18px;text-decoration:none;background:#022f5b;color:#ffffff;border-radius:5px;font-weight:bold">
+        View Order Documents
+      </a>
+    </div>
+    <p style="font-size:12px;color:#607080">This message does not include files or direct download links. Sign in to TruCalc to access authorized information securely.</p>
+    <p>— TruCalc Valuation Solutions</p>
+  </div>
+</div>
+            </field>
+            <field name="auto_delete" eval="False"/>
+        </record>
     </data>
 </odoo>

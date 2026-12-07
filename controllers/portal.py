@@ -1143,10 +1143,9 @@ class TruCalcVendorPortal(CustomerPortal):
         saved=False, draft_error=False, form_values=None, **kwargs
     ):
         order, bank = self._bank_order(order_number)
-        documents = request.env["trucalc.document"].sudo().search([
-            ("order_id", "=", order.id), ("active", "=", True),
-            ("origin", "=", "bank"), ("originating_bank_id", "=", bank.id),
-        ])
+        documents = request.env[
+            "trucalc.document"
+        ]._bank_authorized_documents(order, bank, request.env.user)
         tags = request.env["trucalc.document.tag"].sudo().search([
             ("active", "=", True),
         ])
@@ -1265,12 +1264,12 @@ class TruCalcVendorPortal(CustomerPortal):
     )
     def portal_bank_document_download(self, order_number, document_id, **kwargs):
         order, bank = self._bank_order(order_number)
-        document = request.env["trucalc.document"].sudo().search([
-            ("id", "=", document_id), ("order_id", "=", order.id),
-            ("active", "=", True), ("origin", "=", "bank"),
-            ("originating_bank_id", "=", bank.id),
-        ], limit=1)
-        if not document or not document.attachment:
+        document = request.env[
+            "trucalc.document"
+        ]._bank_authorized_documents(
+            order, bank, request.env.user,
+        ).filtered(lambda item: item.id == document_id)
+        if len(document) != 1 or not document.attachment:
             raise request.not_found()
         return self._document_response(document)
 

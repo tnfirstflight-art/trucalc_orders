@@ -111,9 +111,11 @@ class TestEngagementDocuments(TransactionCase):
         document = self._internal_document(
             order, "Smith Property - Rent Roll (2026).xlsx",
             visible_before_engagement=True, visible_after_engagement=True,
+            visible_to_bank=True,
         )
         self.assertFalse(document.visible_before_engagement)
         self.assertFalse(document.visible_after_engagement)
+        self.assertFalse(document.visible_to_bank)
         self.assertEqual(document.origin, "trucalc")
         for filename in ("bad/name.pdf", "bad\\name.pdf", "bad#.pdf", "noextension"):
             with self.assertRaises(ValidationError):
@@ -288,8 +290,10 @@ class TestEngagementDocuments(TransactionCase):
         )
         self.assertIn('open_form_view="false" limit="10000"', order_view)
         self.assertIn('widget="many2one_autosave"', order_view)
-        self.assertEqual(order_view.count('widget="boolean_toggle"'), 2)
-        self.assertEqual(order_view.count("options=\"{'autosave': True}\""), 2)
+        self.assertEqual(order_view.count('widget="boolean_toggle"'), 3)
+        self.assertEqual(order_view.count("options=\"{'autosave': True}\""), 3)
+        self.assertIn('<field name="origin" string="Uploaded By" readonly="1"/>', order_view)
+        self.assertIn("readonly=\"origin == 'bank'", order_view)
         self.assertIn('confirm-title="Delete Document?"', order_view)
         self.assertIn('confirm-label="Delete"', order_view)
         self.assertIn("This action cannot be undone.", order_view)
@@ -324,6 +328,7 @@ class TestEngagementDocuments(TransactionCase):
             self.assertEqual(document.company_id, order.company_id)
             self.assertEqual(document.origin, "trucalc")
             self.assertEqual(document.uploaded_by, actor)
+            self.assertFalse(document.visible_to_bank)
             self.assertFalse(document.visible_before_engagement)
             self.assertFalse(document.visible_after_engagement)
             self.assertEqual(len(document.event_ids), 1)
@@ -477,6 +482,9 @@ class TestEngagementDocuments(TransactionCase):
         order = self._order()
         document = self._bank_document(order)
         self.assertEqual((document.origin, document.originating_bank_id), ("bank", self.bank_a))
+        self.assertTrue(document.visible_to_bank)
+        with self.assertRaisesRegex(AccessError, "must remain visible"):
+            document.with_user(self.admin).write({"visible_to_bank": False})
         self.assertFalse(document.event_ids.trucalc_notification_worthy)
         with self.assertRaises(AccessError):
             self._bank_document(self._order(self.bank_b), filename="Foreign.pdf")
@@ -486,6 +494,42 @@ class TestEngagementDocuments(TransactionCase):
         order.with_user(self.admin).action_accept_request()
         late = self._bank_document(order, filename="Late.pdf")
         self.assertTrue(late.event_ids.trucalc_notification_worthy)
+
+    def test_bank_visibility_authorization_and_independent_transitions(self):
+        order = self._order()
+        order._controlled_lifecycle_write({"requestor_id": self.bank_requestor.id})
+        bank_document = self._bank_document(order)
+        internal = self._internal_document(order, "Private Research.pdf")
+        authorized = self.env["trucalc.document"]._bank_authorized_documents(
+            order, self.bank_a, self.bank_requestor,
+        )
+        self.assertEqual(authorized, bank_document)
+        self.assertFalse(self.env["trucalc.document"]._bank_authorized_documents(
+            order, self.bank_b, self.bank_requestor,
+        ))
+
+        event_count = len(internal.event_ids)
+        internal.with_user(self.ops).write({"visible_to_bank": True})
+        self.assertTrue(internal.visible_to_bank)
+        self.assertIn(internal, self.env[
+            "trucalc.document"
+        ]._bank_authorized_documents(order, self.bank_a, self.bank_requestor))
+        event = internal.event_ids.sorted("id")[-1]
+        self.assertEqual(event.event_type, "visibility_changed")
+        self.assertFalse(event.prior_visible_to_bank)
+        self.assertTrue(event.new_visible_to_bank)
+        self.assertEqual(len(internal.event_ids), event_count + 1)
+
+        internal.with_user(self.ops).write({"visible_to_bank": True})
+        self.assertEqual(len(internal.event_ids), event_count + 1)
+        internal.with_user(self.admin).write({
+            "visible_to_bank": False, "visible_after_engagement": True,
+        })
+        self.assertFalse(internal.visible_to_bank)
+        self.assertTrue(internal.visible_after_engagement)
+        self.assertNotIn(internal, self.env[
+            "trucalc.document"
+        ]._bank_authorized_documents(order, self.bank_a, self.bank_requestor))
 
     def test_vendor_before_after_decline_and_reopen(self):
         order = self._solicited(self.vendor | self.other_vendor)

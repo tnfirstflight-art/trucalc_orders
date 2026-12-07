@@ -9,6 +9,8 @@ from ..models.notification_delivery import (
     PARAM_ALLOWED_HOST,
     PARAM_CAPTURE,
     PARAM_DISPATCH,
+    PARAM_DOCUMENT_SHARE_ACTIVATION,
+    PARAM_DOCUMENT_SHARE_CAPTURE,
     PARAM_FROM,
     PARAM_REPLY_TO,
 )
@@ -123,6 +125,7 @@ class NotificationTestCase(TransactionCase):
         for key in (
             PARAM_CAPTURE, PARAM_DISPATCH, PARAM_ACTIVATION, PARAM_FROM,
             PARAM_REPLY_TO, PARAM_ALLOWED_HOST,
+            PARAM_DOCUMENT_SHARE_CAPTURE, PARAM_DOCUMENT_SHARE_ACTIVATION,
         ):
             self.params.set_param(key, False)
 
@@ -140,6 +143,16 @@ class NotificationTestCase(TransactionCase):
         self.params.set_param(PARAM_ALLOWED_HOST, "trucalc.example.test")
         self.params.set_param(PARAM_FROM, "notices@example.test")
         self.params.set_param(PARAM_REPLY_TO, "support@example.test")
+
+    def _enable_document_share_capture(self, activation_at=None):
+        activation_at = activation_at or (
+            fields.Datetime.now() - timedelta(minutes=1)
+        )
+        self.params.set_param(PARAM_DOCUMENT_SHARE_CAPTURE, "true")
+        self.params.set_param(
+            PARAM_DOCUMENT_SHARE_ACTIVATION,
+            fields.Datetime.to_string(activation_at),
+        )
 
     def _bank_values(self):
         return {

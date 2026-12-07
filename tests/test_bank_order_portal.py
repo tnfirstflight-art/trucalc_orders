@@ -606,7 +606,9 @@ class TestBankOrderPortal(HttpCase):
             ).text
             self.assertIn("Draft Supporting.pdf", inventory)
             self.assertIn(self.tag.name, inventory)
-            self.assertIn(self.bank_requestor.name, inventory)
+            self.assertIn("Uploaded By", inventory)
+            self.assertIn("Bank", inventory)
+            self.assertNotIn("<td>%s</td>" % self.bank_requestor.name, inventory)
             self.assertIn("Uploaded Date", inventory)
             self.assertIn("Download", inventory)
             self.assertIn("Remove", inventory)
@@ -912,6 +914,7 @@ class TestBankOrderPortal(HttpCase):
         self.assertEqual(document.tag_id, self.tag)
         self.assertEqual(document.order_id, self.order_a)
         self.assertEqual(document.origin, "bank")
+        self.assertTrue(document.visible_to_bank)
         self.assertEqual(document.originating_bank_id, self.bank_a)
         self.assertEqual(document.uploaded_by, self.bank_requestor)
         self.assertFalse(document.visible_before_engagement)
@@ -925,6 +928,34 @@ class TestBankOrderPortal(HttpCase):
         self.assertEqual(len(self.order_a.lifecycle_event_ids), lifecycle_count)
         after = self._document_artifact_counts(self.order_a)
         self.assertEqual(after, tuple(value + 1 for value in before))
+
+    def test_shared_trucalc_document_list_download_and_revocation(self):
+        self._login(self.bank_requestor)
+        path = "/my/trucalc/bank/orders/%s/documents" % self.order_a.order_number
+        download = "%s/%s/download" % (path, self.internal_document.id)
+        page = self.url_open(path)
+        self.assertNotIn("Internal Only.pdf", page.text)
+        self.assertEqual(self.url_open(download).status_code, 404)
+
+        self.internal_document.with_user(self.admin).write({"visible_to_bank": True})
+        page = self.url_open(path)
+        self.assertIn("Internal Only.pdf", page.text)
+        self.assertIn("TruCalc", page.text)
+        self.assertNotIn(self.admin.name, page.text)
+        self.assertEqual(self.url_open(download).status_code, 200)
+
+        generic = self.url_open(
+            "/web/content?model=trucalc.document&id=%s&field=attachment&download=true"
+            % self.internal_document.id,
+        )
+        self.assertIn(generic.status_code, (403, 404))
+
+        self._login(self.other_bank_user)
+        self.assertEqual(self.url_open(download).status_code, 404)
+        self._login(self.bank_requestor)
+        self.internal_document.with_user(self.admin).write({"visible_to_bank": False})
+        self.assertNotIn("Internal Only.pdf", self.url_open(path).text)
+        self.assertEqual(self.url_open(download).status_code, 404)
 
     def test_controlled_bank_multipart_validation_failures_are_atomic(self):
         inactive_tag = self.env["trucalc.document.tag"].with_user(self.admin).create({

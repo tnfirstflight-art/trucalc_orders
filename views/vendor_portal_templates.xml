@@ -1091,7 +1091,7 @@
                         <tr t-foreach="documents" t-as="document">
                             <td><t t-out="document.filename"/></td>
                             <td><t t-out="document.tag_id.name"/></td>
-                            <td><t t-out="document.uploaded_by.name"/></td>
+                            <td><t t-out="'Bank' if document.origin == 'bank' else 'TruCalc'"/></td>
                             <td><span t-field="document.upload_date"/></td>
                             <td class="d-flex gap-2">
                                 <a class="btn btn-sm btn-outline-primary"

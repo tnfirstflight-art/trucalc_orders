@@ -8,6 +8,8 @@
                 <field name="active" column_invisible="True"/>
                 <field name="filename" string="Document Name"/>
                 <field name="tag_id"/>
+                <field name="origin" string="Uploaded By" readonly="1"/>
+                <field name="visible_to_bank" readonly="origin == 'bank'"/>
                 <field name="visible_before_engagement"/>
                 <field name="visible_after_engagement"/>
                 <button name="action_download" type="object" icon="fa-download"
@@ -28,7 +30,8 @@
                         <field name="attachment" filename="filename" readonly="id"/>
                         <field name="filename" readonly="1" force_save="1"/>
                     </group>
-                    <group string="Vendor Visibility" groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations">
+                    <group string="External Visibility" groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations">
+                        <field name="visible_to_bank" readonly="origin == 'bank'"/>
                         <field name="visible_before_engagement"/>
                         <field name="visible_after_engagement"/>
                     </group>

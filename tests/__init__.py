@@ -24,6 +24,7 @@ from . import test_notifications_completion
 from . import test_notifications_security
 from . import test_notifications_dispatch
 from . import test_notifications_template
+from . import test_notifications_document_share
 from . import test_fee_change_request
 from . import test_bank_invoice
 from . import test_bank_ux
