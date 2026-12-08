@@ -7,8 +7,77 @@ from odoo import Command, fields, http
 from odoo.exceptions import AccessError
 from odoo.tests import tagged
 
+from ..controllers.portal import TruCalcVendorPortal
+from ..models.res_users import BANK_PORTAL_COLUMN_KEYS, VENDOR_PORTAL_COLUMN_KEYS
 from .test_bank_order_portal import TestBankOrderPortal
 from .test_vendor_order_portal import TestVendorOrderPortal
+
+
+def check_responsive_list(case, route, user):
+    code = """
+        (async () => {
+            const by = selector => document.querySelector(selector);
+            const check = (ok, message) => { if (!ok) throw Error(message); };
+            const search = by('#trucalc-order-search');
+            const filter = by('.o_trucalc_filter_toggle');
+            const picker = by('.o_trucalc_column_toggle');
+            const menu = by('.o_trucalc_column_dropdown');
+            const table = by('.o_trucalc_configurable_table .table-responsive');
+            const pager = by('.o_portal_pager a[href*="/page/2"]');
+            check(search.value === 'Phase26C' && table && pager, 'Search, table or next page missing');
+            filter.click();
+            await new Promise(resolve => setTimeout(resolve, 400));
+            check(by('#trucalc-order-filter-panel').classList.contains('show'), 'Filter panel did not open');
+            by('#trucalc-order-status').focus();
+            check(document.activeElement.id === 'trucalc-order-status', 'Filter control cannot receive focus');
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+            check(document.activeElement === filter && filter.getAttribute('aria-expanded') === 'false',
+                'Filter Escape did not restore focus');
+            search.focus();
+            picker.focus();
+            await new Promise(resolve => setTimeout(resolve, 200));
+            const focused = getComputedStyle(picker);
+            check(focused.backgroundColor === 'rgb(82, 102, 128)',
+                'Incorrect picker focus color: ' + focused.backgroundColor);
+            check(focused.outlineStyle !== 'none' && parseFloat(focused.outlineWidth) > 0,
+                'Keyboard focus indicator missing');
+            picker.click();
+            await new Promise(resolve => setTimeout(resolve, 200));
+            check(picker.getAttribute('aria-expanded') === 'true' && menu.classList.contains('show'),
+                'Picker did not expand');
+            const expanded = getComputedStyle(picker);
+            check(expanded.backgroundColor === 'rgb(82, 102, 128)' && expanded.color === 'rgb(255, 255, 255)',
+                'Incorrect expanded picker palette');
+            const bounds = menu.getBoundingClientRect();
+            check(bounds.left >= -1 && bounds.right <= innerWidth + 1, 'Column picker clipped horizontally');
+            const option = menu.querySelector('input[type=checkbox]:not([disabled])');
+            option.focus();
+            check(document.activeElement === option, 'Column option cannot receive focus');
+            const apply = menu.querySelector('button[value=apply]');
+            apply.scrollIntoView({block: 'nearest'});
+            apply.focus();
+            check(document.activeElement === apply, 'Column Apply cannot receive focus');
+            picker.click();
+            if (innerWidth === 390) {
+                check(table.scrollWidth > table.clientWidth, 'Expected a wide phone table');
+                table.scrollLeft = table.scrollWidth;
+                check(table.scrollLeft > 0, 'Wide table did not scroll inside its wrapper');
+            }
+            check(document.documentElement.scrollWidth <= innerWidth + 1, 'Page-wide horizontal overflow');
+            const nextPage = await fetch(pager.href);
+            const nextRows = new DOMParser().parseFromString(await nextPage.text(), 'text/html');
+            check(nextPage.ok && nextRows.querySelector('.o_trucalc_configurable_table tbody tr'),
+                'Filtered second page did not render');
+            picker.scrollIntoView({block: 'center'});
+            picker.click();
+            console.log('test successful');
+        })();
+    """
+    with patch.object(TruCalcVendorPortal, "_portal_order_page_size", 2):
+        for size in ("1366x768", "768x1024", "390x844"):
+            with case.subTest(size=size):
+                case.browser_size = size
+                case.browser_js(route, code, login=user.login, timeout=90)
 
 
 @tagged("post_install", "-at_install", "trucalc_portal_columns")
@@ -476,10 +545,26 @@ class TestBankPortalColumns(TestBankOrderPortal):
                     timeout=90,
                 )
 
+    def test_expanded_bank_list_browser(self):
+        for i in range(3):
+            self._delivery_order(f"Phase26C {i}", fields.Date.today())
+        self.bank_admin.sudo().write({self.preference_field: list(BANK_PORTAL_COLUMN_KEYS)})
+        check_responsive_list(
+            self, "/my/trucalc/bank/orders?filterby=all&search=Phase26C", self.bank_admin,
+        )
+
 
 @tagged("post_install", "-at_install", "trucalc_portal_columns")
 class TestVendorPortalColumns(TestVendorOrderPortal):
     preference_field = "trucalc_vendor_portal_columns"
+
+    def test_expanded_vendor_list_browser(self):
+        for i in range(3):
+            self._authorized_order(self.vendor_a, f"Phase26C {i} Synthetic Street")
+        self.vendor_user_a.sudo().write({self.preference_field: list(VENDOR_PORTAL_COLUMN_KEYS)})
+        check_responsive_list(
+            self, "/my/trucalc/orders?filterby=all&search=Phase26C", self.vendor_user_a,
+        )
 
     def _headers(self, user=None):
         self._login(user or self.vendor_user_a)

@@ -397,6 +397,27 @@
                 </div>
             </div>
 
+            <section t-if="bank_information" class="card mt-3 o_trucalc_vendor_bank_information"
+                     aria-labelledby="trucalc-vendor-bank-information-title">
+                <div class="card-header">
+                    <h3 id="trucalc-vendor-bank-information-title" class="h6 mb-0">Bank Information</h3>
+                </div>
+                <div class="card-body">
+                    <dl class="row mb-0">
+                        <dt class="col-sm-4">Bank Name</dt>
+                        <dd class="col-sm-8"><t t-out="bank_information['bank_name'] or 'Not provided'"/></dd>
+                        <dt class="col-sm-4">Bank Address</dt>
+                        <dd class="col-sm-8 o_trucalc_vendor_bank_address"><t t-out="bank_information['bank_address'] or 'Not provided'"/></dd>
+                        <dt class="col-sm-4">Requester</dt>
+                        <dd class="col-sm-8"><t t-out="bank_information['requester_name'] or 'Not provided'"/></dd>
+                        <dt class="col-sm-4">Requester Phone</dt>
+                        <dd class="col-sm-8"><t t-out="bank_information['requester_phone'] or 'Not provided'"/></dd>
+                        <dt class="col-sm-4">Requester Email</dt>
+                        <dd class="col-sm-8"><t t-out="bank_information['requester_email'] or 'Not provided'"/></dd>
+                    </dl>
+                </div>
+            </section>
+
             <div t-if="response_error" class="alert alert-danger mt-3" role="alert">
                 <t t-out="response_error"/>
             </div>

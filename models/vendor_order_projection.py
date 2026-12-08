@@ -140,6 +140,67 @@ class TruCalcVendorOrder(models.Model):
                 projection.inspection_contact_phone
             )
 
+    @api.private
+    def _vendor_bank_information(self):
+        """Return only the approved contact values for an eligible detail page."""
+        self.ensure_one()
+        if self.env.su:
+            return False
+        try:
+            self.check_access("read")
+            if not self.exists():
+                return False
+        except AccessError:
+            return False
+
+        authorization = self.env["trucalc.order.vendor.authorization"].browse(self.id)
+        assignment = self.env["trucalc.vendor.deliverable"]._vendor_readable_assignment(
+            authorization, self.env.user,
+        )
+        if not assignment:
+            return False
+
+        order = assignment.order_id
+        bank = order.company_id
+        if (
+            assignment.company_id != bank
+            or not bank.trucalc_is_bank
+            or bank == self.env.ref("base.main_company")
+        ):
+            return False
+
+        requester = order.requestor_id
+        requester_company = order.requestor_company_id
+        if requester:
+            if requester.share:
+                try:
+                    requester_bank = requester._trucalc_bank_identity()
+                except AccessError:
+                    return False
+                if requester_bank != bank or requester_company != bank:
+                    return False
+            elif (
+                not requester_company
+                or requester_company not in requester.company_ids
+                or requester._trucalc_has_external_role()
+            ):
+                return False
+
+        region = " ".join(filter(None, [
+            bank.state_id.code or bank.state_id.name, bank.zip,
+        ]))
+        locality = ", ".join(filter(None, [bank.city, region]))
+        address = "\n".join(filter(None, [
+            bank.street, bank.street2, locality, bank.country_id.name,
+        ]))
+        return {
+            "bank_name": bank.name,
+            "bank_address": address,
+            "requester_name": requester.name,
+            "requester_phone": requester.phone,
+            "requester_email": requester.email,
+        }
+
     def _compute_review_indicator(self):
         indicators = {}
         authorizations = self.env[

@@ -250,13 +250,13 @@ class TruCalcVendorDeliverable(models.Model):
 
     @api.model
     @api.private
-    def _vendor_deliverables(self, authorization, actor):
+    def _vendor_readable_assignment(self, authorization, actor):
         try:
             authorization, actor, vendor = self._prevalidate_authorization(
                 authorization, actor,
             )
         except AccessError:
-            return self.browse()
+            return False
         order = authorization.order_id
         engagement = self.env["trucalc.vendor.engagement"].sudo().search([
             ("assignment_authorization_id", "=", authorization.id),
@@ -271,9 +271,18 @@ class TruCalcVendorDeliverable(models.Model):
             or order.assigned_vendor_id != vendor
             or order.status not in VENDOR_DOWNLOAD_STATES
         ):
+            return False
+        return authorization
+
+    @api.model
+    @api.private
+    def _vendor_deliverables(self, authorization, actor):
+        authorization = self._vendor_readable_assignment(authorization, actor)
+        if not authorization:
             return self.browse()
         return self.sudo().search([
-            ("order_id", "=", order.id), ("vendor_id", "=", vendor.id),
+            ("order_id", "=", authorization.order_id.id),
+            ("vendor_id", "=", authorization.vendor_id.id),
             "|", ("artifact_type", "=", "vendor_invoice"),
             "&", ("artifact_type", "=", "valuation"), ("is_current", "=", True),
         ])

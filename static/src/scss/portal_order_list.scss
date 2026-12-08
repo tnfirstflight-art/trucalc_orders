@@ -128,7 +128,7 @@
             &:focus,
             &[aria-expanded="true"] {
                 color: #ffffff;
-                background-color: #01417d;
+                background-color: var(--trucalc-primary-hover);
                 border-color: #ffffff;
             }
 

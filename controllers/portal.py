@@ -671,6 +671,7 @@ class TruCalcVendorPortal(CustomerPortal):
         values.update({
             "page_name": "trucalc_order",
             "projection": projection,
+            "bank_information": projection._vendor_bank_information(),
             "documents": documents,
             "valuation": valuation,
             "vendor_invoice": vendor_invoice,

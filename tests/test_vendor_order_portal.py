@@ -60,7 +60,7 @@ class TestVendorOrderPortal(HttpCase):
         })
 
     @classmethod
-    def _authorized_order(cls, vendor, address):
+    def _authorized_order(cls, vendor, address, **overrides):
         order = cls.env["trucalc.order"].with_user(cls.admin).create({
             "borrower": f"Forbidden Borrower {address}",
             "loan_number": "FORBIDDEN-LOAN-NUMBER-%s" % address,
@@ -77,6 +77,7 @@ class TestVendorOrderPortal(HttpCase):
             "inspection_contact_name": "Authorized Contact",
             "inspection_contact_phone": "+1 901 555 0166 ext. 4",
             "inspection_contact_email": "authorized@example.test",
+            **overrides,
         })
         order.with_user(cls.admin).action_accept_request()
         order.with_user(cls.admin).action_bid_requested()
@@ -423,3 +424,279 @@ class TestVendorOrderPortal(HttpCase):
         self.assertIn("Submit Valuation", accepted_detail)
         self.assertIn('name="vendor_invoice_file"', accepted_detail)
         self.assertIn("Submit Vendor Invoice", accepted_detail)
+
+
+@tagged("post_install", "-at_install", "trucalc_vendor_bank_information")
+class TestVendorBankInformation(TestVendorOrderPortal):
+    def _bank_information_fixture(self):
+        bank = self.env["res.company"].with_context(trucalc_test_bank_fixture=True).create({
+            "name": "Phase 2.6C <Synthetic Bank>",
+            "trucalc_is_bank": True,
+            "trucalc_bank_active": True,
+            "street": "26 Synthetic Mailing Lane",
+            "street2": "Suite 600",
+            "city": "Memphis",
+            "state_id": self.env.ref("base.state_us_43").id,
+            "zip": "38103",
+            "country_id": self.env.ref("base.us").id,
+        })
+        self.admin.sudo().write({"company_ids": [Command.link(bank.id)]})
+        requester = self.env["res.users"].with_context(no_reset_password=True).create({
+            "name": "Phase 2.6C <Bank Requester>",
+            "login": "phase26c-bank-requester",
+            "email": f"{'long-requester' * 11}@example.test",
+            "phone": "9015550198",
+            "company_id": bank.id,
+            "company_ids": [Command.set(bank.ids)],
+            "trucalc_bank_company_id": bank.id,
+            "group_ids": [Command.set([
+                self.env.ref("trucalc_orders.group_bank_requestor").id,
+            ])],
+        })
+        order, invitation, projection = self._authorized_order(
+            self.vendor_a, "26 Synthetic Property Lane", company_id=bank.id,
+            requestor_company_id=bank.id, requestor_id=requester.id,
+        )
+        return bank, requester, order, invitation, projection
+
+    def _select_bank_information_vendor(self, order, invitation, actor):
+        bid = invitation.with_user(actor).action_vendor_submit_response(
+            "standard_terms_accepted"
+        )
+        bid.with_user(self.admin)._action_confirm_engagement()
+        return self._bank_information_projection(order, actor)
+
+    def _bank_information_projection(self, order, actor):
+        self.env.flush_all()
+        model = self.env["trucalc.vendor.order"].with_user(actor)
+        model.invalidate_model()
+        return model.search([("order_number", "=", order.order_number)], limit=1)
+
+    def test_bank_information_order_detail_and_rpc_boundaries(self):
+        bank, requester, order, invitation, _ = self._bank_information_fixture()
+        route = f"/my/trucalc/orders/{order.order_number}"
+        markers = (bank.name, bank.street, requester.name, requester.phone, requester.email)
+        self._login(self.vendor_user_a)
+
+        def assert_hidden(path, status=200):
+            response = self.url_open(path)
+            self.assertEqual(response.status_code, status)
+            self.assertNotIn('id="trucalc-vendor-bank-information-title"', response.text)
+            for marker in markers:
+                self.assertNotIn(marker, response.text)
+                self.assertNotIn(marker.replace("<", "&lt;").replace(">", "&gt;"), response.text)
+
+        assert_hidden(route)
+        projection = self._select_bank_information_vendor(order, invitation, self.vendor_user_a)
+        assert_hidden(route)
+        projection.action_vendor_accept_engagement()
+        projection = self._bank_information_projection(order, self.vendor_user_a)
+        self.assertEqual(set(projection._vendor_bank_information()), {
+            "bank_name", "bank_address", "requester_name", "requester_phone", "requester_email",
+        })
+        html = self.url_open(route).text
+        self.assertIn("Phase 2.6C &lt;Synthetic Bank&gt;", html)
+        self.assertIn("Phase 2.6C &lt;Bank Requester&gt;", html)
+        self.assertNotIn(bank.name, html)
+        card = etree.HTML(html).xpath('//section[@aria-labelledby="trucalc-vendor-bank-information-title"]')[0]
+        address = card.xpath('.//dd[contains(@class, "o_trucalc_vendor_bank_address")]')[0].text
+        self.assertIn(f"{bank.street}\nSuite 600\nMemphis, {bank.state_id.code} 38103", address)
+        self.assertIn(requester.email, card.xpath('.//dd')[-1].text)
+        self.assertIn("Inspection Contact Person", html)
+        assert_hidden("/my/trucalc/orders")
+
+        result = self._rpc("trucalc.vendor.order", "read", [[projection.id]])
+        self.assertIn("result", result)
+        self.assertFalse(any(marker in str(result) for marker in markers))
+        self.assertIn("error", self._rpc(
+            "trucalc.vendor.order", "_vendor_bank_information", [[projection.id]],
+        ))
+        self.assertIn("error", self._rpc("trucalc.order", "read", [[order.id]]))
+        self._login(self.vendor_user_b)
+        assert_hidden(route, 404)
+        self.assertFalse(projection.with_user(self.vendor_user_b)._vendor_bank_information())
+
+    def test_bank_information_lifecycle_and_requester_provenance(self):
+        bank, requester, order, invitation, _ = self._bank_information_fixture()
+        actor = self.vendor_user_a
+        projection = self._select_bank_information_vendor(order, invitation, actor)
+        projection.action_vendor_accept_engagement()
+        for status in ("engaged", "report_received", "reviewer_assigned", "under_review", "completed"):
+            with self.subTest(status=status):
+                order._controlled_lifecycle_write({"status": status})
+                row = self._bank_information_projection(order, actor)
+                self.assertEqual(row._vendor_bank_information()["requester_name"], requester.name)
+
+        order._controlled_lifecycle_write({"status": "engaged"})
+        self.env.cr.execute(
+            "UPDATE trucalc_order SET requestor_id=%s, requestor_company_id=%s WHERE id=%s",
+            (self.admin.id, self.admin.company_id.id, order.id),
+        )
+        order.invalidate_recordset(["requestor_id", "requestor_company_id"])
+        row = self._bank_information_projection(order, actor)
+        self.assertEqual(row._vendor_bank_information()["requester_name"], self.admin.name)
+        self.assertEqual(row._vendor_bank_information()["bank_name"], bank.name)
+        self.env.cr.execute(
+            "UPDATE trucalc_order SET requestor_id=%s WHERE id=%s",
+            (requester.id, order.id),
+        )
+        order.invalidate_recordset(["requestor_id"])
+        self.assertFalse(row._vendor_bank_information())
+
+        order.with_user(self.admin).action_reopen_bidding()
+        self.assertFalse(self._bank_information_projection(order, actor))
+        self.env.cr.execute(
+            "UPDATE trucalc_order SET requestor_company_id=%s WHERE id=%s", (bank.id, order.id),
+        )
+        order.invalidate_recordset(["requestor_company_id"])
+        replacement_invitation = self.env["trucalc.bid.invitation"].with_user(self.admin).create({
+            "order_id": order.id, "vendor_id": self.vendor_b.id,
+            "response_deadline": fields.Datetime.add(fields.Datetime.now(), days=1),
+        })
+        replacement = self._select_bank_information_vendor(
+            order, replacement_invitation, self.vendor_user_b,
+        )
+        self.assertFalse(replacement._vendor_bank_information())
+        replacement.action_vendor_accept_engagement()
+        replacement = self._bank_information_projection(order, self.vendor_user_b)
+        self.assertEqual(replacement._vendor_bank_information()["bank_name"], bank.name)
+        self.assertFalse(self._bank_information_projection(order, actor))
+
+    def test_bank_information_denies_cancelled_stale_and_revoked_assignments(self):
+        _, _, order, invitation, _ = self._bank_information_fixture()
+        actor = self.vendor_user_a
+        projection = self._select_bank_information_vendor(order, invitation, actor)
+        engagement = order.sudo().engagement_ids.filtered("active")
+        projection.action_vendor_request_delivery_change(
+            fields.Date.add(engagement.vendor_delivery_date, days=1), "Synthetic request",
+        )
+        self.assertFalse(projection._vendor_bank_information())
+        # An authorized delivery-date decision precedes acceptance when a request is pending.
+        engagement.with_user(self.admin).action_reject_delivery_change("Synthetic decision")
+        projection.action_vendor_accept_engagement()
+        projection = self._bank_information_projection(order, actor)
+        round_number = order.bidding_round
+        order._controlled_lifecycle_write({"bidding_round": round_number + 1})
+        self.assertFalse(self._bank_information_projection(order, actor)._vendor_bank_information())
+        order._controlled_lifecycle_write({"bidding_round": round_number})
+        order._controlled_lifecycle_write({"status": "cancelled"})
+        self.assertFalse(self._bank_information_projection(order, actor))
+        order._controlled_lifecycle_write({"status": "engaged"})
+        self.env["trucalc.order.vendor.authorization"]._deactivate(
+            [("id", "=", projection.id)], "revoked",
+        )
+        self.assertFalse(self._bank_information_projection(order, actor))
+
+    def test_bank_information_denies_declined_order(self):
+        _, _, order, invitation, _ = self._bank_information_fixture()
+        actor = self.vendor_user_a
+        projection = self._select_bank_information_vendor(order, invitation, actor)
+        projection.action_vendor_accept_engagement()
+        self.assertTrue(self._bank_information_projection(order, actor)._vendor_bank_information())
+        order.with_user(self.admin).action_decline_after_acceptance(
+            "inspection_findings", "Synthetic decline", "Synthetic contact log",
+        )
+        self.assertFalse(self._bank_information_projection(order, actor))
+
+    def test_bank_information_browser(self):
+        bank, requester, order, invitation, _ = self._bank_information_fixture()
+        route = f"/my/trucalc/orders/{order.order_number}"
+        login = self.vendor_user_a.login
+        hidden = """
+            if (document.querySelector('.o_trucalc_vendor_bank_information')
+                || document.documentElement.innerHTML.includes('26 Synthetic Mailing Lane')) {
+                throw Error('Bank information disclosed before acceptance');
+            }
+            console.log('test successful');
+        """
+        for size in ("1366x768", "390x844"):
+            self.browser_size = size
+            self.browser_js(route, hidden, login=login)
+        projection = self._select_bank_information_vendor(order, invitation, self.vendor_user_a)
+        projection.action_vendor_accept_engagement()
+        visible = """
+            const card = document.querySelector('.o_trucalc_vendor_bank_information');
+            const values = [...card.querySelectorAll('dd')];
+            const labels = [...card.querySelectorAll('dt')];
+            const below = values[0].getBoundingClientRect().top > labels[0].getBoundingClientRect().top;
+            if (values.length !== 5 || below !== (innerWidth < 576)
+                || document.documentElement.scrollWidth > innerWidth + 1
+                || values.some(node => node.scrollWidth > node.clientWidth + 1)) {
+                throw Error('Bank Information does not fit the viewport');
+            }
+            if (getComputedStyle(values[1]).whiteSpace !== 'pre-line') {
+                throw Error('Bank mailing address must preserve line breaks');
+            }
+            card.scrollIntoView({block: 'center'});
+            console.log('test successful');
+        """
+        for size in ("1366x768", "768x1024", "390x844"):
+            with self.subTest(size=size):
+                self.browser_size = size
+                self.browser_js(route, visible, login=login)
+        requester.write({"phone": False, "email": False})
+        bank.write({"street": False, "street2": False, "city": False, "zip": False,
+                    "state_id": False, "country_id": False})
+        self.browser_js(route, """
+            const values = [...document.querySelectorAll('.o_trucalc_vendor_bank_information dd')];
+            if ([1, 3, 4].some(index => values[index]?.textContent.trim() !== 'Not provided')) {
+                throw Error('Missing Bank Information values are not identified');
+            }
+            console.log('test successful');
+        """, login=login)
+
+    def test_vendor_bid_and_engagement_controls_browser(self):
+        _, _, order, invitation, _ = self._bank_information_fixture()
+        route = f"/my/trucalc/orders/{order.order_number}"
+        login = self.vendor_user_a.login
+        bid_code = """
+            const forms = [...document.querySelectorAll('form[action$="/response"], form[action$="/decline"]')];
+            if (forms.length !== 4 || document.documentElement.scrollWidth > innerWidth + 1) {
+                throw Error('Bid form missing or page overflows');
+            }
+            for (const form of forms) {
+                const submit = form.querySelector('button[type=submit]');
+                submit.focus();
+                if (document.activeElement !== submit || submit.getBoundingClientRect().right > innerWidth) {
+                    throw Error('Bid action is unreachable');
+                }
+            }
+            console.log('test successful');
+        """
+        assignment_code = """
+            (async () => {
+                const transition = (node, event, action) => new Promise((resolve, reject) => {
+                    const timeout = setTimeout(() => reject(Error(event + ' did not fire')), 4000);
+                    node.addEventListener(event, () => {
+                        clearTimeout(timeout);
+                        resolve();
+                    }, {once: true});
+                    action();
+                });
+                for (const id of ['accept-engagement-modal', 'delivery-change-modal', 'decline-engagement-modal']) {
+                    const modal = document.getElementById(id);
+                    const toggle = document.querySelector('[data-bs-target="#' + id + '"]');
+                    toggle.scrollIntoView({block: 'center'});
+                    await transition(modal, 'shown.bs.modal', () => toggle.click());
+                    const button = modal.querySelector('button[type=submit]');
+                    const bounds = modal.querySelector('.modal-dialog').getBoundingClientRect();
+                    if (!modal.classList.contains('show') || !modal.contains(document.activeElement)
+                        || bounds.left < -1 || bounds.right > innerWidth + 1 || !button) {
+                        throw Error(id + ' is not usable');
+                    }
+                    await transition(modal, 'hidden.bs.modal',
+                        () => modal.querySelector('[data-bs-dismiss="modal"]').click());
+                }
+                console.log('test successful');
+            })();
+        """
+        sizes = ("1366x768", "768x1024", "390x844")
+        for size in sizes:
+            with self.subTest(size=size, phase="bid"):
+                self.browser_size = size
+                self.browser_js(route, bid_code, login=login)
+        self._select_bank_information_vendor(order, invitation, self.vendor_user_a)
+        for size in sizes:
+            with self.subTest(size=size, phase="assignment"):
+                self.browser_size = size
+                self.browser_js(route, assignment_code, login=login, ready="document.readyState === 'complete'")

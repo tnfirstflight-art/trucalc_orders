@@ -674,6 +674,47 @@ class TestVendorDeliverablePortal(HttpCase):
             ("order_id", "=", order.id), ("event_type", "=", "valuation_received"),
         ]), 1)
 
+    def test_portal_upload_and_revision_layout_browser(self):
+        order = self._engaged()
+        filename = "SyntheticRevision" * 11 + ".pdf"
+        response = self._upload(self.vendor_user, order, "valuation", filename, b"%PDF-1.7\nrevision")
+        self.assertEqual(response.status_code, 200)
+        valuation = self.env["trucalc.vendor.deliverable"].sudo().search([
+            ("order_id", "=", order.id), ("artifact_type", "=", "valuation"),
+        ])
+        self.assertEqual(valuation.filename, filename)
+        self.env["trucalc.order.lifecycle.event"].with_user(self.admin)._request_valuation_revision(
+            order, valuation, "SyntheticInstruction" * 20, self.admin,
+        )
+        code = """
+            if (!document.querySelector('.alert-warning')
+                || !document.querySelector('a[href*="/deliverables/"][href$="/download"]')) {
+                throw Error('Revision or existing valuation is missing');
+            }
+            for (const id of ['valuation_file', 'vendor_invoice_file']) {
+                const input = document.getElementById(id);
+                const button = input.form.querySelector('button[type=submit]');
+                for (const control of [input, button]) {
+                    control.focus();
+                    const bounds = control.getBoundingClientRect();
+                    if (document.activeElement !== control || bounds.width <= 0
+                        || bounds.left < -1 || bounds.right > innerWidth + 1) {
+                        throw Error('Upload control is unreachable: ' + id);
+                    }
+                }
+            }
+            if (document.documentElement.scrollWidth > innerWidth + 1) {
+                throw Error('Vendor deliverable page overflows horizontally');
+            }
+            console.log('test successful');
+        """
+        for size in ("1366x768", "768x1024", "390x844"):
+            with self.subTest(size=size):
+                self.browser_size = size
+                self.browser_js(
+                    f"/my/trucalc/orders/{order.order_number}", code, login=self.vendor_user.login,
+                )
+
     def test_portal_revision_instructions_and_single_revised_upload(self):
         order = self._engaged()
         self._upload(
