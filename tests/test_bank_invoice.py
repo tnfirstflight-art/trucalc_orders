@@ -199,7 +199,9 @@ class TestBankInvoice(BankInvoiceFixtures, TransactionCase):
         self.env.cr.execute("SELECT to_jsonb(o) FROM trucalc_order o WHERE id=%s", (order.id,))
         after = self.env.cr.fetchone()[0]
         self.assertEqual(after["status"], "completed")
-        for key in ("status", "write_date", "write_uid"):
+        order.invalidate_recordset(["completed_at"])
+        self.assertEqual(order.completed_at, invoice.issued_at)
+        for key in ("status", "completed_at", "write_date", "write_uid"):
             before.pop(key, None); after.pop(key, None)
         self.assertEqual(after, before)
         pdf = base64.b64decode(invoice.pdf_data)

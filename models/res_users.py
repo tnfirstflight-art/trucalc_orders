@@ -30,7 +30,8 @@ INTERNAL_ORDER_COLUMN_KEYS = (
     "city", "state", "zip_code", "county", "property_type", "service_type",
     "order_date", "due_date", "status", "assigned_vendor_id",
     "vendor_engaged_at", "vendor_delivery_date", "reviewer_user_id",
-    "review_due_date", "requestor_id", "loan_number", "current_agreed_fee",
+    "review_due_date", "completed_at", "requestor_id", "loan_number",
+    "current_agreed_fee",
 )
 INTERNAL_ORDER_DEFAULT_COLUMN_KEYS = (
     "order_number", "company_id", "borrower", "property_address",
@@ -39,6 +40,10 @@ INTERNAL_ORDER_DEFAULT_COLUMN_KEYS = (
 INTERNAL_ORDER_MANAGER_ONLY_COLUMN_KEYS = {
     "vendor_engaged_at", "vendor_delivery_date",
 }
+INTERNAL_ORDER_DATE_COLUMN_KEYS = (
+    "order_date", "due_date", "vendor_engaged_at", "vendor_delivery_date",
+    "review_due_date", "completed_at",
+)
 INTERNAL_ORDER_MIN_WIDTH = 80
 INTERNAL_ORDER_MAX_WIDTH = 1200
 
@@ -264,6 +269,16 @@ class ResUsers(models.Model):
         if "order_number" in normalized:
             normalized.remove("order_number")
         normalized.insert(0, "order_number")
+        if "completed_at" in allowed and "completed_at" not in normalized:
+            date_positions = [
+                normalized.index(key) for key in INTERNAL_ORDER_DATE_COLUMN_KEYS
+                if key != "completed_at" and key in normalized
+            ]
+            if date_positions:
+                insertion = max(date_positions) + 1
+            else:
+                insertion = min(allowed.index("completed_at"), len(normalized))
+            normalized.insert(insertion, "completed_at")
         # Newly eligible or newly introduced fields are deterministic and hidden:
         # append them in the approved canonical sequence without disturbing the
         # user's saved relative order.

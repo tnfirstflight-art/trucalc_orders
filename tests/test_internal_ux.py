@@ -1236,6 +1236,15 @@ class TestInternalUXPassABrowser(HttpCase):
             "service_type": "evaluation",
             "due_date": False,
         })
+        cls.date_completed = cls._date_order(
+            "Browser Date Completed", "2027-01-05", {
+                "status": "completed",
+                # America/Chicago displays the prior calendar date.
+                "completed_at": fields.Datetime.to_datetime(
+                    "2027-01-01 00:30:00"
+                ),
+            },
+        )
 
     @classmethod
     def _order(cls, label, due_date):
@@ -1383,6 +1392,7 @@ class TestInternalUXPassABrowser(HttpCase):
                 ].join('|')) throw Error('Default column order');
                 for (const label of [
                     'Requester', 'Loan Number', 'Current Fee', 'Assigned Reviewer',
+                    'Date Completed',
                 ]) {
                     if (headers.includes(label)) throw Error(`Optional column visible by default: ${label}`);
                 }
@@ -1485,7 +1495,7 @@ class TestInternalUXPassABrowser(HttpCase):
                 if (!optionalItems.length) throw Error('Optional columns menu did not open');
                 for (const label of [
                     'Requester', 'Loan Number', 'Current Fee', 'Assigned Reviewer',
-                    'ZIP', 'Reset Column Widths', 'Reset Column Order',
+                    'Date Completed', 'ZIP', 'Reset Column Widths', 'Reset Column Order',
                     'Restore Defaults',
                 ]) {
                     if (!optionalItems.includes(label)) throw Error(`Optional column unavailable: ${label}`);
@@ -1697,6 +1707,7 @@ class TestInternalUXPassABrowser(HttpCase):
         reviewer_boundary_number = json.dumps(
             self.date_reviewer_boundary.order_number
         )
+        completed_number = json.dumps(self.date_completed.order_number)
 
         def code(include_extended, primary_number=boundary_number):
             return """
@@ -1706,9 +1717,12 @@ class TestInternalUXPassABrowser(HttpCase):
                     );
                     const dateFields = [
                         'order_date', 'due_date', 'vendor_engaged_at',
-                        'vendor_delivery_date', 'review_due_date',
+                        'vendor_delivery_date', 'review_due_date', 'completed_at',
                     ];
                     const boundaryEngagedDate = luxon.DateTime.fromSQL(
+                        '2027-01-01 00:30:00', {zone: 'utc'}
+                    ).setZone('default').toFormat('MM/dd/yyyy');
+                    const boundaryCompletedDate = luxon.DateTime.fromSQL(
                         '2027-01-01 00:30:00', {zone: 'utc'}
                     ).setZone('default').toFormat('MM/dd/yyyy');
                     const toggle = document.querySelector(
@@ -1820,6 +1834,9 @@ class TestInternalUXPassABrowser(HttpCase):
                                 throw Error(`${fieldName} fabricated a null display`);
                             }
                         }
+                        assertDates(%s, {
+                            completed_at: boundaryCompletedDate,
+                        });
                     }
                     console.log('test successful');
                 })();
@@ -1834,6 +1851,7 @@ class TestInternalUXPassABrowser(HttpCase):
                 dst_number,
                 single_number,
                 null_number,
+                completed_number,
             )
 
         for user, size, extended, primary_number in (

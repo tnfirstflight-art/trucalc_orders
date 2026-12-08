@@ -49,6 +49,9 @@
                 <field name="review_due_date"
                        widget="trucalc_internal_order_us_date" optional="hide"
                        groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
+                <field name="completed_at" string="Date Completed"
+                       widget="trucalc_internal_order_us_date" optional="hide"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations,trucalc_orders.group_trucalc_reviewer"/>
                 <field name="requestor_id" string="Requester" optional="hide"/>
                 <field name="loan_number" optional="hide"/>
                 <field name="fee_currency_id" column_invisible="True"/>

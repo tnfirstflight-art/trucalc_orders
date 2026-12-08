@@ -46,6 +46,7 @@ const FALLBACK_ORDER = [
     "vendor_delivery_date",
     "reviewer_user_id",
     "review_due_date",
+    "completed_at",
     "requestor_id",
     "loan_number",
     "current_agreed_fee",

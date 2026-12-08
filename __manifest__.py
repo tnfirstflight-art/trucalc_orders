@@ -1,6 +1,6 @@
 {
     'name': 'TruCalc Orders',
-    'version': '1.55',
+    'version': '1.56',
     'author': 'TruCalc',
     'license': 'LGPL-3',
     'category': 'Services',

@@ -1314,6 +1314,14 @@ class EvaluationOrder(models.Model):
         tracking=True,
         groups=REVIEW_ORDER_GROUPS,
     )
+    completed_at = fields.Datetime(
+        string="Date Completed",
+        readonly=True,
+        copy=False,
+        index=True,
+        groups=REVIEW_ORDER_GROUPS,
+        help="Authoritative timestamp of the successful Order completion event.",
+    )
     reviewer_assigned_at = fields.Datetime(
         string="Date Assigned",
         compute="_compute_reviewer_assigned_at",
@@ -2117,6 +2125,10 @@ class EvaluationOrder(models.Model):
         self.invalidate_recordset()
 
     def write(self, vals):
+        if "completed_at" in vals:
+            raise AccessError(_(
+                "Date Completed is controlled by the authoritative completion workflow."
+            ))
         if (FEE_SNAPSHOT_FIELDS | CURRENT_FEE_FIELDS).intersection(vals):
             raise AccessError(_("Order fee snapshots are server-controlled."))
         if {"reviewer_user_id", "review_due_date"}.intersection(vals):
@@ -3366,6 +3378,7 @@ class EvaluationOrder(models.Model):
             self.env["trucalc.bank.invoice"]._issue_for_completion(order, issued_at)
             order.with_context(tracking_disable=True)._controlled_lifecycle_write({
                 "status": "completed",
+                "completed_at": issued_at,
             })
             completion_event = self.env[
                 "trucalc.order.lifecycle.event"

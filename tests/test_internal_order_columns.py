@@ -80,6 +80,7 @@ class TestInternalOrderColumns(TransactionCase):
             "vendor_engaged_at": "datetime",
             "vendor_delivery_date": "date",
             "review_due_date": "date",
+            "completed_at": "datetime",
         }
         for name, field_type in date_types.items():
             with self.subTest(date_field=name):
@@ -182,6 +183,16 @@ class TestInternalOrderColumns(TransactionCase):
                 "2027-01-01 00:30:00"
             ),
         })
+        earlier._controlled_lifecycle_write({
+            "completed_at": fields.Datetime.to_datetime(
+                "2026-12-31 23:30:00"
+            ),
+        })
+        later._controlled_lifecycle_write({
+            "completed_at": fields.Datetime.to_datetime(
+                "2027-01-01 00:30:00"
+            ),
+        })
         domain = [("id", "in", (earlier.id, later.id))]
         self.assertEqual(
             Order.search(domain, order="due_date asc").ids,
@@ -199,6 +210,64 @@ class TestInternalOrderColumns(TransactionCase):
         self.assertEqual(
             later.vendor_engaged_at,
             fields.Datetime.to_datetime("2027-01-01 00:30:00"),
+        )
+        self.assertEqual(
+            Order.search(domain, order="completed_at asc").ids,
+            [earlier.id, later.id],
+        )
+        self.assertEqual(
+            Order.search(domain, order="completed_at desc").ids,
+            [later.id, earlier.id],
+        )
+        self.assertEqual(
+            Order.search(domain + [("completed_at", ">=", "2027-01-01")]),
+            later,
+        )
+
+    def test_completed_at_inventory_position_defaults_and_preferences(self):
+        self.assertEqual(len(INTERNAL_ORDER_COLUMN_KEYS), 22)
+        self.assertEqual(INTERNAL_ORDER_COLUMN_KEYS[18], "completed_at")
+        self.assertEqual(
+            INTERNAL_ORDER_COLUMN_KEYS[17:20],
+            ("review_due_date", "completed_at", "requestor_id"),
+        )
+        self.assertNotIn("completed_at", INTERNAL_ORDER_DEFAULT_COLUMN_KEYS)
+
+        custom_order = list(INTERNAL_ORDER_COLUMN_KEYS)
+        custom_order.remove("completed_at")
+        custom_order.remove("review_due_date")
+        custom_order.insert(3, "review_due_date")
+        stored = {
+            "revision": 4,
+            "columns": ["order_number", "review_due_date", "county"],
+            "order": custom_order,
+            "widths": {"review_due_date": 222, "county": 311},
+            "eligible": custom_order,
+        }
+        self.admin.sudo().with_context(
+            trucalc_internal_order_preferences_write=True
+        ).write({"trucalc_internal_order_list_preferences": stored})
+        payload = self._preferences(self.admin)
+        completed_index = payload["order"].index("completed_at")
+        last_existing_date = max(
+            (
+                (custom_order.index(key), key)
+                for key in (
+                    "order_date", "due_date", "vendor_engaged_at",
+                    "vendor_delivery_date", "review_due_date",
+                )
+            ),
+        )[1]
+        self.assertEqual(
+            payload["order"][completed_index - 1], last_existing_date,
+        )
+        self.assertNotIn("completed_at", payload["columns"])
+        self.assertEqual(
+            payload["widths"], {"review_due_date": 222, "county": 311},
+        )
+        self.assertEqual(
+            [key for key in payload["order"] if key != "completed_at"],
+            custom_order,
         )
 
     def test_compare_and_swap_returns_authoritative_preferences(self):

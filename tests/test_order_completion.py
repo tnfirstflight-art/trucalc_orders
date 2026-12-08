@@ -85,6 +85,7 @@ class TestOrderCompletion(TestControlledValuationReview):
             self.assertEqual(event.reviewer_user_id, self.reviewer)
             self.assertEqual((event.from_status, event.to_status), ("under_review", "completed"))
             self.assertTrue(event.event_at)
+            self.assertEqual(order.completed_at, event.event_at)
             self.assertEqual((valuation.read(), invoice.read()), before)
             with self.assertRaises(ValidationError):
                 order.with_user(actor).action_complete_order()
@@ -198,7 +199,29 @@ class TestOrderCompletion(TestControlledValuationReview):
                 order.with_user(self.admin).action_complete_order()
         order.invalidate_recordset()
         self.assertEqual(order.status, "under_review")
+        self.assertFalse(order.completed_at)
         self.assertFalse(order.lifecycle_event_ids.filtered(lambda e: e.event_type == "order_completed"))
+
+    def test_completed_at_is_server_controlled_and_native_datetime(self):
+        order, _valuation, _invoice = self._ready()
+        timestamp = fields.Datetime.to_datetime("2026-12-31 23:30:00")
+        with self.assertRaises(AccessError):
+            order.with_user(self.admin).write({"completed_at": timestamp})
+        with self.assertRaises(AccessError):
+            order.sudo().write({"completed_at": timestamp})
+        order.with_user(self.admin).action_complete_order()
+        self.assertEqual(
+            self.env["trucalc.order"].search(
+                [("id", "=", order.id)], order="completed_at asc"
+            ),
+            order,
+        )
+        self.assertEqual(
+            self.env["trucalc.order"].search_count([
+                ("id", "=", order.id), ("completed_at", "!=", False),
+            ]),
+            1,
+        )
 
     def test_completed_business_and_document_freeze(self):
         order, valuation, invoice = self._ready()
