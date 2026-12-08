@@ -1077,6 +1077,13 @@ class EvaluationOrder(models.Model):
         default=0,
         groups=INTERNAL_ORDER_GROUPS,
     )
+    bid_response_deadline = fields.Datetime(
+        string="Current Bidding Deadline", readonly=True, copy=False,
+        groups=INTERNAL_ORDER_GROUPS,
+    )
+    no_bids_received = fields.Boolean(
+        compute="_compute_no_bids_received", groups=INTERNAL_ORDER_GROUPS,
+    )
 
     order_date = fields.Date(
         string="Order Date",
@@ -1686,6 +1693,7 @@ class EvaluationOrder(models.Model):
             if (
                 vals.get("status", "new") != ("draft" if internal_draft else "new")
                 or vals.get("bidding_round", 0) != 0
+                or "bid_response_deadline" in vals
                 or vals.get("assigned_vendor_id")
                 or vals.get("vendor_fee")
                 or vals.get("vendor_delivery_date")
@@ -2194,7 +2202,7 @@ class EvaluationOrder(models.Model):
                 raise AccessError(_("TruCalc bank order ownership is immutable."))
         protected = {
             "bidding_round", "assigned_vendor_id", "vendor_fee",
-            "vendor_delivery_date", "vendor_engaged_at",
+            "vendor_delivery_date", "vendor_engaged_at", "bid_response_deadline",
         }
         if protected.intersection(vals):
             raise AccessError(_("Order bid lifecycle fields require an explicit action."))
@@ -2309,14 +2317,14 @@ class EvaluationOrder(models.Model):
         self.ensure_one()
         self.flush_recordset(
             ["status", "bidding_round", "assigned_vendor_id", "vendor_fee",
-             "vendor_delivery_date", "vendor_engaged_at"]
+             "vendor_delivery_date", "vendor_engaged_at", "bid_response_deadline"]
         )
         self.env.cr.execute(
             "SELECT id FROM trucalc_order WHERE id = %s FOR UPDATE", (self.id,)
         )
         self.invalidate_recordset(
             ["status", "bidding_round", "assigned_vendor_id", "vendor_fee",
-             "vendor_delivery_date", "vendor_engaged_at"]
+             "vendor_delivery_date", "vendor_engaged_at", "bid_response_deadline"]
         )
 
     @api.private
@@ -2700,11 +2708,13 @@ class EvaluationOrder(models.Model):
         return tools.format_datetime(self.env, deadline, dt_format="short")
 
     @api.private
-    def action_request_vendor_bids(self, vendors, response_deadline):
+    def action_request_vendor_bids(self, vendors, response_deadline, *, expected_round=None):
         self._require_bid_manager()
         self.ensure_one()
         self._lock_for_bid_lifecycle()
         self._require_location_correction_resolved()
+        if expected_round is not None and expected_round != self.bidding_round:
+            raise ValidationError(_("The bidding round changed. Reopen the wizard."))
         original_solicitation = self.status == "accepted" and self.bidding_round == 0
         reopened_solicitation = self._is_clean_reopened_unsolicited_round()
         if not original_solicitation and not reopened_solicitation:
@@ -2718,6 +2728,7 @@ class EvaluationOrder(models.Model):
         deadline = self._validate_future_deadline(response_deadline)
         if original_solicitation:
             self.action_bid_requested()
+        self._controlled_lifecycle_write({"bid_response_deadline": deadline})
         invitations = self.env["trucalc.bid.invitation"].create([
             {
                 "order_id": self.id,
@@ -2739,6 +2750,7 @@ class EvaluationOrder(models.Model):
             "solicitation_created", self,
             new_values={
                 "vendor_ids": vendors.ids,
+                "round_number": self.bidding_round,
                 "response_deadline": fields.Datetime.to_string(deadline),
             },
         )
@@ -2790,23 +2802,70 @@ class EvaluationOrder(models.Model):
 
     @api.private
     def _current_round_deadline(self):
-        invitations = self._current_round_invitations()
-        deadlines = set(invitations.mapped("response_deadline"))
-        if not invitations or False in deadlines or len(deadlines) != 1:
+        self.ensure_one()
+        if not self.bid_response_deadline:
             raise ValidationError(_("The current bidding round has no single response deadline."))
-        return next(iter(deadlines))
+        return self.bid_response_deadline
 
     @api.private
-    def action_add_vendor_bid_requests(self, vendors):
-        self._require_bid_manager()
+    def _can_extend_bid_deadline(self):
         self.ensure_one()
+        return bool(
+            self.status == "bid_requested"
+            and self.bidding_round > 0
+            and self.bid_response_deadline
+            and self.due_date
+            and self.service_type in dict(SERVICE_SELECTION)
+            and not self.location_correction_blocked
+            and not self.assigned_vendor_id
+            and not self.vendor_engaged_at
+            and not self.current_engagement_id
+            and not any(
+                bid.round_number == self.bidding_round and bid.status == "selected"
+                for bid in self.bid_ids
+            )
+        )
+
+    @api.depends(
+        "status", "bidding_round", "bid_response_deadline", "assigned_vendor_id",
+        "vendor_engaged_at", "due_date", "service_type", "location_correction_blocked",
+        "engagement_ids.active", "bid_ids.is_currently_selectable",
+    )
+    @api.depends_context("uid", "company")
+    def _compute_no_bids_received(self):
+        now = fields.Datetime.now()
+        for order in self:
+            order.no_bids_received = bool(
+                order.company_id in self.env.user.company_ids
+                and order._can_extend_bid_deadline()
+                and order.bid_response_deadline < now
+                and not any(bid._is_awardable(now) for bid in order.bid_ids if bid.status == "submitted")
+            )
+
+    @api.private
+    def _require_current_bidding_manager(self):
+        self._require_bid_manager()
+        self.check_access("write")
+        if self.company_id not in self.env.user.company_ids:
+            raise AccessError(_("Bidding is not authorized for this company."))
+        self._require_location_correction_resolved()
+
+    @api.private
+    def action_add_vendor_bid_requests(self, vendors, *, expected_round=None, expected_deadline=None):
+        self.ensure_one()
+        self._require_current_bidding_manager()
         self._lock_for_bid_lifecycle()
+        self.invalidate_recordset()
+        self._require_current_bidding_manager()
         if not self.due_date:
             raise ValidationError(_("Set a Client Due Date before adding Vendor bid requests."))
         if self.status != "bid_requested" or self.bidding_round <= 0:
             raise ValidationError(_("Only a Bid Requested order may add vendors."))
         deadline = self._current_round_deadline()
+        self._check_bid_wizard_snapshot(expected_round, expected_deadline, deadline)
         self._validate_future_deadline(deadline)
+        if not self._can_extend_bid_deadline():
+            raise ValidationError(_("Only an unawarded bidding round may add Vendors."))
         vendors = self._validate_solicitation_vendors(vendors)
         already_invited = self._current_round_invitations().mapped("vendor_id")
         if vendors & already_invited:
@@ -2833,21 +2892,57 @@ class EvaluationOrder(models.Model):
         return True
 
     @api.private
-    def action_extend_bid_deadline(self, new_deadline):
-        self._require_bid_manager()
+    def _check_bid_wizard_snapshot(self, expected_round, expected_deadline, deadline):
+        if expected_round is not None and (
+            expected_round != self.bidding_round or expected_deadline != deadline
+        ):
+            raise ValidationError(_("The bidding round or deadline changed. Reopen the wizard."))
+
+    @api.private
+    def action_extend_bid_deadline(self, new_deadline, reactivate=False, *,
+                                   expected_round=None, expected_deadline=None):
         self.ensure_one()
+        self._require_current_bidding_manager()
         self._lock_for_bid_lifecycle()
         if self.status != "bid_requested" or self.bidding_round <= 0:
             raise ValidationError(_("Only a Bid Requested order may extend its deadline."))
+        self.invalidate_recordset()
+        self._require_current_bidding_manager()
         old_deadline = self._current_round_deadline()
+        self._check_bid_wizard_snapshot(expected_round, expected_deadline, old_deadline)
+        if not self._can_extend_bid_deadline():
+            raise ValidationError(_("Only an unawarded bidding round may extend its deadline."))
         deadline = self._validate_future_deadline(new_deadline)
         if deadline <= old_deadline:
             raise ValidationError(_("The new deadline must be later than the current deadline."))
-        invitations = self._current_round_invitations()
-        if any(invitation.state != "invited" for invitation in invitations):
-            raise ValidationError(_("Only an active current bidding round may be extended."))
+        with self.env.cr.savepoint():
+            return self._apply_bid_deadline_extension(old_deadline, deadline, reactivate)
+
+    @api.private
+    def _apply_bid_deadline_extension(self, old_deadline, deadline, reactivate):
+        invitations = self._current_round_invitations().sorted("id")
         for invitation in invitations:
-            invitation.action_set_response_deadline(deadline)
+            invitation._lock_for_lifecycle()
+        authorizations = invitations._lock_bid_authorizations()
+        qualified = self._eligible_solicitation_vendors()
+        now = fields.Datetime.now()
+        if deadline <= now:
+            raise ValidationError(_("The Bid Response Deadline must be in the future."))
+        changes = []
+        for invitation in invitations:
+            invitation._expire_locked(now)
+            authorization = invitation._matching_bid_authorization(
+                authorizations.filtered(lambda row: row.invitation_id == invitation)
+            )
+            if (
+                authorization and invitation.vendor_id in qualified
+                and invitation.service_type == self.service_type
+                and (invitation.state != "invited" or invitation.response_deadline == old_deadline)
+            ):
+                change = invitation._extend_bid_access(authorization, deadline, reactivate, now)
+                if change:
+                    changes.append(change)
+        self._controlled_lifecycle_write({"bid_response_deadline": deadline})
         self.message_post(body=_(
             "Bid response deadline extended from %(old)s to %(new)s."
         ) % {
@@ -2857,9 +2952,15 @@ class EvaluationOrder(models.Model):
         self.env["trucalc.bid.audit"]._log_event(
             "deadline_extended", self,
             old_values={"response_deadline": fields.Datetime.to_string(old_deadline)},
-            new_values={"response_deadline": fields.Datetime.to_string(deadline)},
+            new_values={
+                "response_deadline": fields.Datetime.to_string(deadline),
+                "round_number": self.bidding_round,
+                "reactivation_requested": reactivate,
+                "reactivated_count": sum(change["previous_state"] == "expired" for change in changes),
+                "invitation_changes": changes,
+            },
         )
-        return True
+        return len(changes)
 
     def action_open_request_bids_wizard(self):
         self._require_bid_manager()
@@ -2876,8 +2977,8 @@ class EvaluationOrder(models.Model):
         return self._solicitation_wizard_action("request")
 
     def action_open_manage_bid_requests_wizard(self):
-        self._require_bid_manager()
         self.ensure_one()
+        self._require_current_bidding_manager()
         if self.status != "bid_requested" or not self._current_round_invitations():
             raise ValidationError(_(
                 "The current bidding round must be solicited before managing bid requests."
@@ -2897,9 +2998,9 @@ class EvaluationOrder(models.Model):
         }
 
     def action_open_extend_bid_deadline_wizard(self):
-        self._require_bid_manager()
         self.ensure_one()
-        if self.status != "bid_requested" or not self._current_round_invitations():
+        self._require_current_bidding_manager()
+        if not self._can_extend_bid_deadline():
             raise ValidationError(_(
                 "The current bidding round must be solicited before extending its deadline."
             ))
@@ -2912,6 +3013,13 @@ class EvaluationOrder(models.Model):
             "target": "new",
             "context": {"default_order_id": self.id},
         }
+
+    def action_open_no_bids_received_wizard(self):
+        self.ensure_one()
+        self._require_current_bidding_manager()
+        if not self.no_bids_received:
+            raise ValidationError(_("This Order no longer requires a bidding deadline extension."))
+        return self.action_open_extend_bid_deadline_wizard()
 
     def action_assigned(self):
         raise AccessError(_("An order may only be assigned by selecting a submitted bid."))
@@ -2984,6 +3092,7 @@ class EvaluationOrder(models.Model):
         self._controlled_lifecycle_write({
             "status": "bid_requested",
             "bidding_round": old_round + 1,
+            "bid_response_deadline": False,
             "assigned_vendor_id": False,
             "vendor_fee": 0.0,
             "vendor_delivery_date": False,

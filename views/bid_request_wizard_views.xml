@@ -8,11 +8,12 @@
                 <group>
                     <field name="order_id"/>
                     <field name="mode" invisible="1"/>
+                    <field name="current_round" invisible="1" force_save="1"/>
                     <field name="response_deadline"
                            widget="datetime"
                            options="{'show_time': True, 'show_seconds': False, 'rounding': 15}"
                            readonly="mode == 'manage'"
-                           required="mode == 'request'"/>
+                           required="mode == 'request'" force_save="1"/>
                 </group>
                 <field name="line_ids" nolabel="1">
                     <list create="0" delete="0" editable="bottom">
@@ -40,10 +41,12 @@
             <form string="Extend Bid Deadline">
                 <group>
                     <field name="order_id"/>
-                    <field name="current_deadline" widget="datetime"
+                    <field name="current_round" invisible="1" force_save="1"/>
+                    <field name="current_deadline" widget="datetime" force_save="1"
                            options="{'show_time': True, 'show_seconds': False, 'rounding': 15}"/>
                     <field name="new_deadline" widget="datetime"
                            options="{'show_time': True, 'show_seconds': False, 'rounding': 15}"/>
+                    <field name="reactivate_previous_vendors"/>
                 </group>
                 <footer>
                     <button name="action_confirm" string="Extend Deadline" type="object"

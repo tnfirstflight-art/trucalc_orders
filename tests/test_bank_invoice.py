@@ -77,7 +77,9 @@ class BankInvoiceFixtures:
         invitation = order.invitation_ids.filtered(lambda item: item.vendor_id == self.vendor)
         bid = invitation.with_user(self.vendor_user).action_vendor_submit_response("standard_terms_accepted")
         bid.with_user(self.ops)._action_confirm_engagement()
-        authorization = order.vendor_authorization_ids.filtered(lambda item: item.active and item.source == "assignment")
+        authorization = order.sudo().vendor_authorization_ids.filtered(
+            lambda item: item.active and item.source == "assignment"
+        )
         self.env.flush_all()
         self.env["trucalc.vendor.order"].invalidate_model()
         self.env["trucalc.vendor.order"].with_user(self.vendor_user).browse(authorization.id).action_vendor_accept_engagement()

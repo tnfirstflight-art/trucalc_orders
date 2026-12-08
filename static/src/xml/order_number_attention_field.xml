@@ -8,6 +8,12 @@
                 <span t-if="attentionLabel"
                       class="o_trucalc_order_attention badge rounded-pill text-bg-danger mt-1"
                       t-esc="attentionLabel"/>
+                <button t-if="props.record.data.no_bids_received"
+                        type="button"
+                        class="btn o_trucalc_order_attention badge rounded-pill text-bg-danger mt-1"
+                        t-on-click.stop.prevent="openDeadlineWizard">
+                    No Bids Received
+                </button>
             </div>
         </xpath>
     </t>

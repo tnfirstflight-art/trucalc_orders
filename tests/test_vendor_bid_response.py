@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from odoo import Command, fields, tools
 from odoo.exceptions import AccessError, ValidationError
@@ -185,8 +186,8 @@ class TestVendorBidResponse(TransactionCase):
         other_bid = other_projection.action_vendor_response(
             "standard_terms_accepted"
         )
-        self.assertTrue(bid.is_currently_selectable)
-        self.assertTrue(other_bid.is_currently_selectable)
+        self.assertTrue(bid.with_user(self.admin).is_currently_selectable)
+        self.assertTrue(other_bid.with_user(self.admin).is_currently_selectable)
         for denied in (self.vendor_user_b,):
             with self.assertRaises(AccessError):
                 bid.with_user(denied).action_select_bid()
@@ -273,22 +274,22 @@ class TestVendorBidResponse(TransactionCase):
     def test_decision_eligibility_disqualified_and_nonactionable_submitted(self):
         order, invitation, projection = self._invitation(self.vendor_b)
         bid = projection.action_vendor_response("standard_terms_accepted")
-        self.assertTrue(bid.is_currently_selectable)
+        self.assertTrue(bid.with_user(self.admin).is_currently_selectable)
         bid.with_user(self.admin).action_correct_submitted(
             {"turn_time_days": 1}, "Complete legacy commercial validation fields"
         )
         bid.with_user(self.admin).action_disqualify("Commercial review")
         self.assertEqual(bid.status, "disqualified")
-        self.assertFalse(bid.is_currently_selectable)
+        self.assertFalse(bid.with_user(self.admin).is_currently_selectable)
 
         later_order, later_invitation, later_projection = self._invitation(self.vendor_a)
         later_bid = later_projection.action_vendor_response("standard_terms_accepted")
-        later_invitation.with_user(self.admin).action_set_response_deadline(
-            fields.Datetime.now() - timedelta(seconds=1)
-        )
-        self.assertEqual(later_bid.status, "submitted")
-        self.assertEqual(later_invitation.state, "expired")
-        self.assertFalse(later_bid.is_currently_selectable)
+        expired_at = later_invitation.response_deadline + timedelta(seconds=1)
+        with patch.object(fields.Datetime, "now", return_value=expired_at):
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.assertEqual(later_bid.status, "submitted")
+            self.assertEqual(later_invitation.state, "expired")
+            self.assertTrue(later_bid.with_user(self.admin).is_currently_selectable)
 
     def test_decline_chatter_is_safely_single_escaped(self):
         order, invitation, projection = self._invitation(self.vendor_a)

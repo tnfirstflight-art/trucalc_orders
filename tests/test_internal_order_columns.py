@@ -99,26 +99,28 @@ class TestInternalOrderColumns(TransactionCase):
         self.assertFalse(initial["initialized"])
         self.assertEqual(initial["columns"], list(INTERNAL_ORDER_DEFAULT_COLUMN_KEYS))
         self.assertEqual(initial["order"], list(INTERNAL_ORDER_COLUMN_KEYS))
+        self.assertIn("loan_purpose", initial["allowed_columns"])
+        self.assertNotIn("loan_purpose", initial["columns"])
 
         visible = self._update(
             self.admin,
             0,
             "save_visibility",
-            columns=["order_number", "company_id", "county"],
+            columns=["order_number", "company_id", "county", "loan_purpose"],
         )["preferences"]
         self.assertEqual(visible["revision"], 1)
         self.assertEqual(
-            visible["columns"], ["order_number", "company_id", "county"]
+            visible["columns"], ["order_number", "company_id", "county", "loan_purpose"]
         )
 
         sized = self._update(
             self.admin,
             1,
             "save_widths",
-            widths={"order_number": 211.4, "county": 330},
+            widths={"order_number": 211.4, "county": 330, "loan_purpose": 190},
         )["preferences"]
         self.assertEqual(sized["revision"], 2)
-        self.assertEqual(sized["widths"], {"order_number": 211, "county": 330})
+        self.assertEqual(sized["widths"], {"order_number": 211, "county": 330, "loan_purpose": 190})
         self.assertEqual(sized["columns"], visible["columns"])
         self.assertEqual(sized["order"], list(INTERNAL_ORDER_COLUMN_KEYS))
 
@@ -132,13 +134,15 @@ class TestInternalOrderColumns(TransactionCase):
         reordered = list(INTERNAL_ORDER_COLUMN_KEYS)
         reordered.remove("county")
         reordered.insert(1, "county")
+        reordered.remove("loan_purpose")
+        reordered.insert(2, "loan_purpose")
         ordered = self._update(
             self.admin, 3, "save_order", order=reordered,
         )["preferences"]
         self.assertEqual(ordered["revision"], 4)
         self.assertEqual(ordered["order"], reordered)
         self.assertEqual(
-            ordered["columns"], ["order_number", "county", "company_id"]
+            ordered["columns"], ["order_number", "county", "loan_purpose", "company_id"]
         )
         self.assertFalse(ordered["widths"])
 
@@ -148,7 +152,7 @@ class TestInternalOrderColumns(TransactionCase):
         self.assertEqual(order_reset["revision"], 5)
         self.assertEqual(order_reset["order"], list(INTERNAL_ORDER_COLUMN_KEYS))
         self.assertEqual(
-            order_reset["columns"], ["order_number", "company_id", "county"]
+            order_reset["columns"], ["order_number", "company_id", "county", "loan_purpose"]
         )
         self.assertFalse(order_reset["widths"])
 
@@ -225,7 +229,7 @@ class TestInternalOrderColumns(TransactionCase):
         )
 
     def test_completed_at_inventory_position_defaults_and_preferences(self):
-        self.assertEqual(len(INTERNAL_ORDER_COLUMN_KEYS), 22)
+        self.assertEqual(len(INTERNAL_ORDER_COLUMN_KEYS), 23)
         self.assertEqual(INTERNAL_ORDER_COLUMN_KEYS[18], "completed_at")
         self.assertEqual(
             INTERNAL_ORDER_COLUMN_KEYS[17:20],

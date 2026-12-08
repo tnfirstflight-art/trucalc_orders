@@ -167,3 +167,20 @@ class TruCalcOrderVendorAuthorization(models.Model):
                 "expires_at": invitation.response_deadline,
             })
         return authorization
+
+    @api.private
+    def _is_naturally_expired(self, now):
+        self.ensure_one()
+        return bool(
+            not self.active and self.deauthorization_reason == "expired"
+            and self.expires_at and self.deauthorized_at
+            and self.expires_at <= self.deauthorized_at <= now
+        )
+
+    @api.private
+    def _set_bid_expiry(self, deadline, reactivate=False):
+        self.ensure_one()
+        values = {"expires_at": deadline}
+        if reactivate:
+            values.update(active=True, deauthorized_at=False, deauthorization_reason=False)
+        return super(TruCalcOrderVendorAuthorization, self).write(values)

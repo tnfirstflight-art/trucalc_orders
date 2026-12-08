@@ -549,7 +549,7 @@ class TestEngagementDocuments(TransactionCase):
             "standard_terms_accepted"
         )
         bid.with_user(self.admin)._action_confirm_engagement()
-        assignment = order.vendor_authorization_ids.filtered("active")
+        assignment = order.sudo().vendor_authorization_ids.filtered("active")
         self.assertFalse(self.env["trucalc.document"]._vendor_authorized_documents(
             assignment, self.vendor_user
         ))
@@ -578,7 +578,7 @@ class TestEngagementDocuments(TransactionCase):
             "standard_terms_accepted"
         )
         bid.with_user(self.admin)._action_confirm_engagement()
-        assignment = order.vendor_authorization_ids.filtered("active")
+        assignment = order.sudo().vendor_authorization_ids.filtered("active")
         document = self._internal_document(order)
         document.with_user(self.admin).write({"visible_after_engagement": True})
         self.env.flush_all()

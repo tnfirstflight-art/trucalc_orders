@@ -121,17 +121,27 @@ class TruCalcBid(models.Model):
 
     @api.depends(
         "status", "round_number", "vendor_id.active", "invitation_id.state",
-        "order_id.status", "order_id.bidding_round",
+        "invitation_id.response_deadline", "order_id.status", "order_id.bidding_round",
+        "order_id.assigned_vendor_id", "order_id.vendor_engaged_at",
+        "submitted_at", "last_revised_at", "response_type", "proposed_delivery_date",
+        "bid_amount", "order_id.location_correction_blocked",
+        "order_id.vendor_authorization_ids.active",
+        "order_id.vendor_authorization_ids.deauthorization_reason",
+        "order_id.vendor_authorization_ids.expires_at",
     )
+    @api.depends_context("uid", "company")
     def _compute_is_currently_selectable(self):
+        now = fields.Datetime.now()
         for bid in self:
-            bid.is_currently_selectable = bool(
-                bid.status == "submitted"
-                and bid.order_id.status == "bid_requested"
-                and bid.round_number == bid.order_id.bidding_round
-                and bid.invitation_id.state == "invited"
-                and bid.vendor_id.active
-            )
+            bid.is_currently_selectable = bid._is_awardable(now)
+
+    @api.private
+    def _is_awardable(self, now):
+        try:
+            self._validate_engagement_eligibility(now)
+        except (AccessError, ValidationError):
+            return False
+        return True
 
     @api.model
     @api.private
@@ -432,8 +442,9 @@ class TruCalcBid(models.Model):
         return True
 
     @api.private
-    def _validate_engagement_eligibility(self):
+    def _validate_engagement_eligibility(self, now=None):
         self.ensure_one()
+        self._require_manager()
         order = self.order_id
         order._require_location_correction_resolved()
         invitation = self.invitation_id
@@ -443,38 +454,42 @@ class TruCalcBid(models.Model):
         if order.status != "bid_requested" or self.status != "submitted":
             raise ValidationError(_("The Vendor response is not eligible for engagement."))
         if (
-            invitation.state != "invited"
+            invitation.state not in ("invited", "expired")
             or invitation.is_legacy_reconstructed
+            or invitation.declined_at
+            or invitation.revoked_at
             or self.round_number != order.bidding_round
             or not self.vendor_id.active
         ):
             raise ValidationError(_("The invitation is not eligible for engagement."))
-        if (
-            invitation.response_deadline
-            and fields.Datetime.now() > invitation.response_deadline
+        deadline = invitation.response_deadline
+        revised = self.last_revised_at or self.submitted_at
+        now = now or fields.Datetime.now()
+        if not (
+            invitation.invited_at and self.submitted_at
+            and invitation.invited_at <= self.submitted_at <= revised <= now
+            and (
+                (deadline and revised <= deadline)
+                or (not deadline and invitation.state == "invited" and not order.bid_response_deadline)
+            )
         ):
-            raise ValidationError(_("The Vendor response deadline has passed."))
+            raise ValidationError(_("The Vendor response was not submitted within its invitation period."))
         if not self.response_type or not self.proposed_delivery_date:
             raise ValidationError(_(
                 "Engagement requires a canonical response with a delivery commitment."
             ))
         if self.bid_amount is False or not math.isfinite(self.bid_amount) or self.bid_amount < 0:
             raise ValidationError(_("The accepted Vendor fee is invalid."))
-        if order.assigned_vendor_id or order.vendor_engaged_at:
+        if order.assigned_vendor_id or order.vendor_engaged_at or order.current_engagement_id:
             raise ValidationError(_("The order already contains engagement data."))
-        authorization_count = self.env[
-            "trucalc.order.vendor.authorization"
-        ].sudo().search_count([
-            ("order_id", "=", order.id),
-            ("vendor_id", "=", self.vendor_id.id),
-            ("company_id", "=", order.company_id.id),
-            ("source", "=", "invitation"),
-            ("invitation_id", "=", invitation.id),
-            ("round_number", "=", order.bidding_round),
-            ("active", "=", True),
-        ])
-        if authorization_count != 1:
-            raise ValidationError(_("Active Vendor solicitation authorization is required."))
+        authorization = invitation._matching_bid_authorization()
+        if not authorization or not (
+            (invitation.state == "invited" and authorization.active)
+            or (invitation.state == "expired" and authorization._is_naturally_expired(now))
+        ):
+            raise ValidationError(_("Valid Vendor solicitation authorization is required."))
+        if self.vendor_id not in order._eligible_solicitation_vendors():
+            raise ValidationError(_("The Vendor no longer qualifies for this service."))
         current = self.search([
             ("order_id", "=", order.id),
             ("round_number", "=", order.bidding_round),
@@ -521,6 +536,10 @@ class TruCalcBid(models.Model):
             "status", "bidding_round", "assigned_vendor_id", "vendor_fee",
             "vendor_delivery_date", "vendor_engaged_at",
         ])
+        invitations = order._current_round_invitations().sorted("id")
+        for invitation in invitations:
+            invitation._lock_for_lifecycle()
+        invitations._lock_bid_authorizations()
         self.invalidate_recordset(["status", "round_number", "vendor_id", "bid_amount",
                                    "response_type", "proposed_delivery_date"])
         self.invitation_id.invalidate_recordset([

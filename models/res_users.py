@@ -31,7 +31,7 @@ INTERNAL_ORDER_COLUMN_KEYS = (
     "order_date", "due_date", "status", "assigned_vendor_id",
     "vendor_engaged_at", "vendor_delivery_date", "reviewer_user_id",
     "review_due_date", "completed_at", "requestor_id", "loan_number",
-    "current_agreed_fee",
+    "current_agreed_fee", "loan_purpose",
 )
 INTERNAL_ORDER_DEFAULT_COLUMN_KEYS = (
     "order_number", "company_id", "borrower", "property_address",

@@ -672,6 +672,7 @@ class TestVendorPortalColumns(TestVendorOrderPortal):
             "UPDATE trucalc_bid_invitation SET invited_at=%s WHERE id=%s",
             (invitation_at, invitation.id),
         )
+        invitation.invalidate_recordset(["invited_at"])
         self.env["trucalc.vendor.order"].invalidate_model()
 
         headers, tree, _text = self._headers()
@@ -689,9 +690,10 @@ class TestVendorPortalColumns(TestVendorOrderPortal):
         )
 
         first_award = datetime(2026, 10, 17, 1, 30)
-        bid = invitation.with_user(
-            self.vendor_user_a
-        ).action_vendor_submit_response("standard_terms_accepted")
+        with patch.object(fields.Datetime, "now", return_value=first_award - timedelta(hours=1)):
+            bid = invitation.with_user(
+                self.vendor_user_a
+            ).action_vendor_submit_response("standard_terms_accepted")
         with patch.object(fields.Datetime, "now", return_value=first_award):
             bid.with_user(self.admin)._action_confirm_engagement()
         self.env.flush_all()
@@ -715,17 +717,19 @@ class TestVendorPortalColumns(TestVendorOrderPortal):
         order.invalidate_recordset()
         first_engagement.invalidate_recordset(["active", "closed_at"])
         self.assertFalse(first_engagement.active)
-        order.with_user(self.admin).action_request_vendor_bids(
-            self.vendor_b, fields.Datetime.now() + timedelta(days=2),
-        )
+        second_award = datetime(2026, 10, 19, 1, 30)
+        with patch.object(fields.Datetime, "now", return_value=second_award - timedelta(hours=2)):
+            order.with_user(self.admin).action_request_vendor_bids(
+                self.vendor_b, second_award + timedelta(days=2),
+            )
         second_invitation = order.invitation_ids.filtered(
             lambda item: item.round_number == order.bidding_round
             and item.vendor_id == self.vendor_b
         )
-        second_bid = second_invitation.with_user(
-            self.vendor_user_b
-        ).action_vendor_submit_response("standard_terms_accepted")
-        second_award = datetime(2026, 10, 19, 1, 30)
+        with patch.object(fields.Datetime, "now", return_value=second_award - timedelta(hours=1)):
+            second_bid = second_invitation.with_user(
+                self.vendor_user_b
+            ).action_vendor_submit_response("standard_terms_accepted")
         with patch.object(fields.Datetime, "now", return_value=second_award):
             second_bid.with_user(self.admin)._action_confirm_engagement()
         self.env.flush_all()

@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 from lxml import etree
 
 from odoo import Command, fields, tools
@@ -374,27 +375,41 @@ class TestVendorSolicitation(TransactionCase):
 
     def test_expired_round_blocks_add_until_deadline_extension(self):
         order = self._accepted_order()
-        order.action_request_vendor_bids(self.vendor_a, self._deadline())
+        original = self._deadline()
+        order.action_request_vendor_bids(self.vendor_a, original)
         invitation = order.invitation_ids
-        invitation._controlled_write({
-            "response_deadline": fields.Datetime.now() - timedelta(seconds=1)
-        })
-        self.env["trucalc.order.vendor.authorization"]._update_invitation_expiry(
-            invitation
-        )
-        with self.assertRaises(ValidationError):
+        authorization = invitation._matching_bid_authorization()
+        with patch.object(fields.Datetime, "now", return_value=original + timedelta(seconds=1)):
+            self.assertTrue(order.no_bids_received)
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.assertEqual(invitation.state, "expired")
+            self.assertFalse(authorization.active)
+            with self.assertRaises(ValidationError):
+                order.action_add_vendor_bid_requests(self.vendor_b)
+            action = order.action_open_no_bids_received_wizard()
+            wizard = self.env[action["res_model"]].with_user(self.admin).with_context(
+                action["context"],
+            ).create({"new_deadline": original + timedelta(days=1)})
+            stale = wizard.copy()
+            self.assertFalse(wizard.reactivate_previous_vendors)
+            result = wizard.action_confirm()
+            self.assertEqual(result["tag"], "display_notification")
+            self.assertIn("Manage Bid Requests", result["params"]["message"])
+            with self.assertRaisesRegex(ValidationError, "changed"):
+                stale.action_confirm()
+            self.assertFalse(order.no_bids_received)
+            self.assertEqual(invitation.response_deadline, original)
+            self.assertFalse(authorization.active)
             order.action_add_vendor_bid_requests(self.vendor_b)
-        extended = self._deadline(3)
-        order.action_extend_bid_deadline(extended)
-        order.action_add_vendor_bid_requests(self.vendor_b)
-        self.assertEqual(set(order.invitation_ids.mapped("response_deadline")), {extended})
+            self.assertEqual(order.bidding_round, 1)
+            self.assertEqual((order.invitation_ids - invitation).response_deadline, wizard.new_deadline)
 
     def test_extend_deadline_updates_all_authorizations_without_side_effects(self):
         order = self._accepted_order()
         old = self._deadline()
         order.action_request_vendor_bids(self.vendor_a | self.vendor_b, old)
         invitation_ids = order.invitation_ids.ids
-        authorization_ids = order.vendor_authorization_ids.ids
+        authorization_ids = set(order.sudo().vendor_authorization_ids.ids)
         snapshots = {
             invitation.id: (invitation.service_type, invitation.standard_fee)
             for invitation in order.invitation_ids
@@ -402,9 +417,9 @@ class TestVendorSolicitation(TransactionCase):
         new = self._deadline(4)
         order.with_user(self.ops).action_extend_bid_deadline(new)
         self.assertEqual(set(order.invitation_ids.mapped("response_deadline")), {new})
-        self.assertEqual(set(order.vendor_authorization_ids.mapped("expires_at")), {new})
+        self.assertEqual(set(order.sudo().vendor_authorization_ids.mapped("expires_at")), {new})
         self.assertEqual(order.invitation_ids.ids, invitation_ids)
-        self.assertEqual(order.vendor_authorization_ids.ids, authorization_ids)
+        self.assertEqual(set(order.sudo().vendor_authorization_ids.ids), authorization_ids)
         self.assertEqual(
             snapshots,
             {invitation.id: (invitation.service_type, invitation.standard_fee)
@@ -437,6 +452,129 @@ class TestVendorSolicitation(TransactionCase):
             self.vendor_user_a
         ).search([("order_number", "=", order.order_number)])
         self.assertEqual(projection.response_deadline, new)
+
+    def test_reactivate_only_naturally_expired_unanswered_bidding_access(self):
+        order = self._accepted_order()
+        deadline = self._deadline()
+        order.action_request_vendor_bids(self.vendor_a | self.vendor_b, deadline)
+        a = order.invitation_ids.filtered(lambda row: row.vendor_id == self.vendor_a)
+        b = order.invitation_ids - a
+        a_auth = a._matching_bid_authorization()
+        b_auth = b._matching_bid_authorization()
+        b.action_revoke()
+        Projection = self.env["trucalc.vendor.order"]
+        domain = [("order_number", "=", order.order_number)]
+        with patch.object(fields.Datetime, "now", return_value=deadline + timedelta(seconds=1)):
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.env.flush_all()
+            Projection.invalidate_model()
+            self.assertFalse(Projection.with_user(self.vendor_user_a).search(domain))
+            with self.assertRaises(ValidationError):
+                a.with_user(self.vendor_user_a).action_vendor_submit_response("standard_terms_accepted")
+            mail_before = self.env["mail.mail"].sudo().search_count([])
+            deliveries_before = self.env["trucalc.notification.delivery"].sudo().search_count([])
+            follower_ids = order.message_follower_ids.ids
+            new = deadline + timedelta(days=1)
+            self.assertEqual(order.action_extend_bid_deadline(new, True), 1)
+            self.assertEqual(order.bidding_round, 1)
+            self.assertEqual(a._matching_bid_authorization(), a_auth)
+            self.assertTrue(a_auth.active)
+            self.assertEqual(a_auth.expires_at, new)
+            self.assertEqual(a.state, "invited")
+            self.assertEqual((b.state, b_auth.deauthorization_reason), ("revoked", "revoked"))
+            self.assertFalse(Projection.with_user(self.vendor_user_b).search(domain))
+            self.assertEqual(self.env["mail.mail"].sudo().search_count([]), mail_before)
+            self.assertEqual(self.env["trucalc.notification.delivery"].sudo().search_count([]), deliveries_before)
+            self.assertEqual(order.message_follower_ids.ids, follower_ids)
+        with patch.object(fields.Datetime, "now", return_value=new + timedelta(seconds=1)):
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.assertEqual(a.state, "expired")
+            self.assertTrue(order.no_bids_received)
+            self.assertEqual(order.action_extend_bid_deadline(new + timedelta(days=1), True), 1)
+        self.assertEqual(set(order.invitation_ids.ids), {a.id, b.id})
+        audit = self.env["trucalc.bid.audit"].search([("order_id", "=", order.id)])
+        self.assertEqual(len(audit.filtered(lambda row: row.action == "invitation_expired")), 2)
+        self.assertEqual(len(audit.filtered(lambda row: row.action == "deadline_extended")), 2)
+
+    def test_timely_response_remains_awardable_after_cron_without_bidding_access(self):
+        order = self._accepted_order()
+        deadline = self._deadline()
+        order.action_request_vendor_bids(self.vendor_a | self.vendor_b, deadline)
+        a = order.invitation_ids.filtered(lambda row: row.vendor_id == self.vendor_a)
+        b = order.invitation_ids - a
+        bid = a.with_user(self.vendor_user_a).action_vendor_submit_response("standard_terms_accepted")
+        b.with_user(self.vendor_user_b).action_vendor_decline("Unavailable")
+        authorization = a._matching_bid_authorization()
+        self.assertFalse(order.no_bids_received)
+        with patch.object(fields.Datetime, "now", return_value=deadline + timedelta(seconds=1)):
+            order.invalidate_recordset(["no_bids_received"])
+            self.assertFalse(order.no_bids_received)
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.assertFalse(authorization.active)
+            self.env.flush_all()
+            self.env["trucalc.vendor.order"].invalidate_model()
+            self.assertFalse(order.no_bids_received)
+            self.assertTrue(bid.with_user(self.admin).is_currently_selectable)
+            self.assertFalse(self.env["trucalc.vendor.order"].with_user(self.vendor_user_a).search([
+                ("order_number", "=", order.order_number),
+            ]))
+            with self.assertRaises(ValidationError):
+                a.with_user(self.vendor_user_a).action_vendor_submit_response("standard_terms_accepted")
+            self.assertEqual(order.action_extend_bid_deadline(deadline + timedelta(days=1), True), 0)
+            self.assertFalse(authorization.active)
+            self.assertEqual(b.state, "declined")
+            bid.with_user(self.admin)._action_confirm_engagement()
+        self.assertEqual((bid.status, order.status, order.bidding_round), ("selected", "engaged", 1))
+        self.assertFalse(order.no_bids_received)
+
+    def test_failed_extension_rolls_back_invitation_authorization_and_audit(self):
+        order = self._accepted_order()
+        deadline = self._deadline()
+        order.action_request_vendor_bids(self.vendor_a | self.vendor_b, deadline)
+        invitations = order.invitation_ids
+        authorization_model = self.env["trucalc.order.vendor.authorization"]
+        Audit = self.env["trucalc.bid.audit"]
+        before = Audit.search([("order_id", "=", order.id)]).ids
+        original_write = type(authorization_model)._set_bid_expiry
+        failed_vendor = invitations.sorted("id")[-1].vendor_id
+
+        def fail_after_write(authorization, new, reactivate=False):
+            original_write(authorization, new, reactivate=reactivate)
+            if authorization.vendor_id == failed_vendor:
+                raise RuntimeError("Injected extension failure")
+
+        with patch.object(type(authorization_model), "_set_bid_expiry", fail_after_write):
+            try:
+                order.action_extend_bid_deadline(deadline + timedelta(days=1))
+            except RuntimeError as error:
+                self.assertEqual(str(error), "Injected extension failure")
+            else:
+                self.fail("Expected extension failure")
+        self.assertEqual(order.bid_response_deadline, deadline)
+        self.assertEqual(set(invitations.mapped("response_deadline")), {deadline})
+        self.assertEqual(set(order.sudo().vendor_authorization_ids.mapped("expires_at")), {deadline})
+        self.assertEqual(Audit.search([("order_id", "=", order.id)]).ids, before)
+
+    def test_ineligible_vendor_and_expired_draft_are_not_reactivated(self):
+        order = self._accepted_order()
+        deadline = self._deadline()
+        order.action_request_vendor_bids(self.vendor_a | self.vendor_b, deadline)
+        a = order.invitation_ids.filtered(lambda row: row.vendor_id == self.vendor_a)
+        draft = a.with_user(self.vendor_user_a).action_vendor_create_option({
+            "option_name": "Existing draft", "bid_amount": 400, "turn_time_days": 2,
+        })
+        with patch.object(fields.Datetime, "now", return_value=deadline + timedelta(seconds=1)):
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.vendor_b.active = False
+            extended = deadline + timedelta(days=1)
+            self.assertEqual(order.action_extend_bid_deadline(extended, True), 0)
+            self.assertEqual(order.bid_response_deadline, extended)
+            self.assertEqual(set(order.invitation_ids.mapped("state")), {"expired"})
+            self.assertEqual(draft.status, "draft")
+            self.assertFalse(order.sudo().vendor_authorization_ids.filtered("active"))
+        for user in (*self.bank_users, self.vendor_user_a):
+            with self.assertRaises(AccessError):
+                order.with_user(user).action_open_no_bids_received_wizard()
 
     def test_wizard_inventory_and_acl(self):
         order = self._accepted_order()

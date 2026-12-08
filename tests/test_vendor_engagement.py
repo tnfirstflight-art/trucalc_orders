@@ -189,12 +189,12 @@ class TestVendorEngagement(TransactionCase):
     def test_confirmation_revalidates_deadline_and_authorization(self):
         order, bid, _other = self._order_with_responses()
         wizard = self._wizard(bid, self.admin)
-        bid.invitation_id.with_user(self.admin).action_set_response_deadline(
-            fields.Datetime.now() - timedelta(seconds=1)
-        )
-        with self.assertRaises(ValidationError):
+        passed = bid.invitation_id.response_deadline + timedelta(seconds=1)
+        with patch.object(fields.Datetime, "now", return_value=passed):
+            self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+            self.assertEqual(bid.invitation_id.state, "expired")
             wizard.action_engage_vendor()
-        self.assertEqual((order.status, bid.status), ("bid_requested", "submitted"))
+        self.assertEqual((order.status, bid.status), ("engaged", "selected"))
 
         order2, bid2, _other2 = self._order_with_responses()
         wizard2 = self._wizard(bid2, self.admin)

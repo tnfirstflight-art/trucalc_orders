@@ -480,6 +480,7 @@ class TestPricingArchitecture(TransactionCase):
                 ("action_open_manage_bid_requests_wizard", "Manage Bid Requests"),
                 ("action_open_extend_bid_deadline_wizard", "Extend Bid Deadline"),
                 ("action_reopen_bidding", "Reopen Bidding"),
+                ("action_open_no_bids_received_wizard", "No Bids Received"),
                 ("action_open_post_acceptance_decline_wizard",
                  "Decline After Acceptance"),
                 ("action_open_engagement_decision_wizard", "Review Delivery Change"),

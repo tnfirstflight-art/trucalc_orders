@@ -15,6 +15,8 @@
                        groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
                 <field name="engagement_action_required_label" column_invisible="True"
                        groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
+                <field name="no_bids_received" column_invisible="True"
+                       groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
                 <field name="company_id" string="Bank" optional="show"/>
                 <field name="borrower" optional="show"/>
                 <field name="property_address" string="Property Address" optional="show"/>
@@ -57,6 +59,7 @@
                 <field name="fee_currency_id" column_invisible="True"/>
                 <field name="current_agreed_fee" string="Current Fee" widget="monetary"
                        options="{'currency_field': 'fee_currency_id'}" optional="hide"/>
+                <field name="loan_purpose" optional="hide"/>
             </list>
         </field>
     </record>
@@ -168,6 +171,12 @@
                         class="btn-secondary"
                         groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"
                         invisible="status not in ('assigned', 'engaged')"/>
+                    <field name="no_bids_received" invisible="1"
+                           groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"/>
+                    <button name="action_open_no_bids_received_wizard" string="No Bids Received"
+                            type="object" class="btn-danger"
+                            groups="trucalc_orders.group_trucalc_admin,trucalc_orders.group_trucalc_operations"
+                            invisible="not no_bids_received"/>
 
                     <button
                         name="action_open_post_acceptance_decline_wizard"

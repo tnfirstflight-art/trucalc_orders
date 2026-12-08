@@ -105,7 +105,7 @@ class TestVendorDeliverables(TransactionCase):
         ).search([("order_number", "=", order.order_number)])
         if accept:
             projection.action_vendor_accept_engagement()
-        authorization = order.vendor_authorization_ids.filtered(
+        authorization = order.sudo().vendor_authorization_ids.filtered(
             lambda item: item.active and item.source == "assignment"
         )
         return order, authorization, projection

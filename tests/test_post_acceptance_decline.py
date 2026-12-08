@@ -122,7 +122,7 @@ class TestPostAcceptanceDecline(TransactionCase):
             self.vendor_user
         ).action_vendor_submit_response("standard_terms_accepted")
         bid.with_user(self.ops)._action_confirm_engagement()
-        authorization = order.vendor_authorization_ids.filtered(
+        authorization = order.sudo().vendor_authorization_ids.filtered(
             lambda item: item.active and item.source == "assignment"
         )
         self.env.flush_all()
@@ -185,8 +185,8 @@ class TestPostAcceptanceDecline(TransactionCase):
         self.assertEqual(close_event.actor_id, self.ops)
         self.assertEqual(close_event.reason, order.decline_reason)
 
-        order.vendor_authorization_ids.invalidate_recordset()
-        self.assertFalse(order.vendor_authorization_ids.filtered("active"))
+        order.sudo().vendor_authorization_ids.invalidate_recordset()
+        self.assertFalse(order.sudo().vendor_authorization_ids.filtered("active"))
         self.assertEqual(assignment.deauthorization_reason, "order_declined")
         self.assertEqual(
             invitation_authorization.deauthorization_reason, "winner_selected",

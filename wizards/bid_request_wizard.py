@@ -13,6 +13,7 @@ class TruCalcBidRequestWizard(models.TransientModel):
         readonly=True,
     )
     response_deadline = fields.Datetime(string="Bid Response Deadline")
+    current_round = fields.Integer(readonly=True)
     line_ids = fields.One2many(
         "trucalc.bid.request.wizard.line", "wizard_id", string="Vendors"
     )
@@ -66,6 +67,7 @@ class TruCalcBidRequestWizard(models.TransientModel):
                 "already_invited": bool(invitation),
             }))
         values["line_ids"] = lines
+        values["current_round"] = order.bidding_round
         if mode == "manage":
             values["response_deadline"] = order._current_round_deadline()
         return values
@@ -79,9 +81,13 @@ class TruCalcBidRequestWizard(models.TransientModel):
         if not vendors:
             raise ValidationError(_("Select at least one vendor before requesting bids."))
         if self.mode == "request":
-            self.order_id.action_request_vendor_bids(vendors, self.response_deadline)
+            self.order_id.action_request_vendor_bids(
+                vendors, self.response_deadline, expected_round=self.current_round,
+            )
         elif self.mode == "manage":
-            self.order_id.action_add_vendor_bid_requests(vendors)
+            self.order_id.action_add_vendor_bid_requests(
+                vendors, expected_round=self.current_round, expected_deadline=self.response_deadline,
+            )
         else:
             raise ValidationError(_("The solicitation workflow is invalid."))
         return {"type": "ir.actions.act_window_close"}
@@ -108,18 +114,40 @@ class TruCalcBidDeadlineWizard(models.TransientModel):
 
     order_id = fields.Many2one("trucalc.order", required=True, readonly=True)
     current_deadline = fields.Datetime(readonly=True)
+    current_round = fields.Integer(readonly=True)
     new_deadline = fields.Datetime(required=True)
+    reactivate_previous_vendors = fields.Boolean(
+        string="Allow previously invited Vendors to bid", default=False,
+    )
 
     @api.model
     def default_get(self, field_names):
         values = super().default_get(field_names)
         order = self.env["trucalc.order"].browse(values.get("order_id")).exists()
         if order:
-            order._require_bid_manager()
+            order._require_current_bidding_manager()
             values["current_deadline"] = order._current_round_deadline()
+            values["current_round"] = order.bidding_round
         return values
 
     def action_confirm(self):
         self.ensure_one()
-        self.order_id.action_extend_bid_deadline(self.new_deadline)
+        if not self.current_round or not self.current_deadline:
+            raise ValidationError(_("Reload the wizard to confirm the current bidding round."))
+        participants = self.order_id.action_extend_bid_deadline(
+            self.new_deadline, self.reactivate_previous_vendors,
+            expected_round=self.current_round, expected_deadline=self.current_deadline,
+        )
+        if not participants:
+            return {
+                "type": "ir.actions.client",
+                "tag": "display_notification",
+                "params": {
+                    "type": "warning",
+                    "message": _("Deadline extended. No Vendors have active bidding access. "
+                                 "Use Manage Bid Requests to invite additional Vendors."),
+                    "sticky": True,
+                    "next": {"type": "ir.actions.act_window_close"},
+                },
+            }
         return {"type": "ir.actions.act_window_close"}

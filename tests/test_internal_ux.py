@@ -3,6 +3,7 @@ import base64
 from datetime import timedelta
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from lxml import etree
 
@@ -848,9 +849,9 @@ class TestInternalUXPassA(TransactionCase):
         declined.with_user(declining_user).action_vendor_decline(
             "Explicitly unavailable for this assignment"
         )
-        expired.with_user(self.admin).action_set_response_deadline(
-            fields.Datetime.now() - timedelta(minutes=1)
-        )
+        expired._controlled_write({"response_deadline": fields.Datetime.now() - timedelta(minutes=1)})
+        self.env["trucalc.order.vendor.authorization"]._update_invitation_expiry(expired)
+        expired._expire_locked(fields.Datetime.now())
         revoked.with_user(self.admin).action_revoke()
         order.invalidate_recordset([
             "invitation_ids", "declined_invitation_ids",
@@ -1101,6 +1102,57 @@ class TestInternalUXPassA(TransactionCase):
 
 @tagged("post_install", "-at_install", "trucalc_internal_ux_browser")
 class TestInternalUXPassABrowser(HttpCase):
+    def test_expired_bidding_attention_opens_same_wizard_from_list_and_detail(self):
+        vendor = self.env["trucalc.vendor"].create({"name": "CM-01 Browser Vendor"})
+        self.env["trucalc.vendor.fee"].create({
+            "vendor_id": vendor.id, "service_type": "evaluation", "fee": 350,
+        })
+        order = self._order("CM-01 Browser No Bids", "1999-01-01").with_user(self.admin)
+        order.action_accept_request()
+        now = fields.Datetime.now()
+        with patch.object(fields.Datetime, "now", return_value=now - timedelta(hours=2)):
+            order.action_request_vendor_bids(vendor, now - timedelta(hours=1))
+        self.env["trucalc.bid.invitation"]._cron_expire_vendor_order_authorizations()
+        action_url = "/odoo/action-trucalc_orders.action_trucalc_orders"
+        check_dialog = """
+            const box = await waitFor(".modal input[type=checkbox]");
+            const dialog = box.closest(".modal");
+            if (box.checked || !dialog.textContent.includes("Allow previously invited Vendors to bid")
+                || !dialog.textContent.includes("Extend Bid Deadline")) {
+                throw Error("Deadline wizard or unchecked reactivation control missing");
+            }
+            console.log("test successful");
+        """
+        wait_for = """
+            const waitFor = async selector => {
+                for (let attempt = 0; attempt < 100; attempt += 1) {
+                    const node = document.querySelector(selector);
+                    if (node) return node;
+                    await new Promise(resolve => setTimeout(resolve, 50));
+                }
+                throw Error("Missing " + selector);
+            };
+        """
+        self.browser_js(action_url, "(async () => {" + wait_for + """
+            const button = await waitFor(".o_trucalc_order_number_cell button");
+            const row = button.closest("tr");
+            if (!row.textContent.includes(%s) || button.innerText.trim() !== "No Bids Received"
+                || document.querySelector("th[data-name=loan_purpose]")) {
+                throw Error("Attention button placement or default column visibility is incorrect");
+            }
+            button.focus();
+            if (document.activeElement !== button) throw Error("Attention button cannot receive focus");
+            button.click();
+        """ % json.dumps(order.order_number) + check_dialog + "})();",
+            login=self.admin.login, ready="!!document.querySelector('.o_trucalc_order_list')",
+        )
+        self.browser_js(f"{action_url}/{order.id}", "(async () => {" + wait_for + """
+            const button = await waitFor("button[name=action_open_no_bids_received_wizard]");
+            button.click();
+        """ + check_dialog + "})();", login=self.admin.login,
+            ready="!!document.querySelector('.o_trucalc_order_form')",
+        )
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()

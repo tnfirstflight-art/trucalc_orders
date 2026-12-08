@@ -107,6 +107,7 @@ class TruCalcBidInvitation(models.Model):
     @api.private
     def _validate_current_active(self):
         self.ensure_one()
+        self.order_id._lock_for_bid_lifecycle()
         self._lock_for_lifecycle()
         now = fields.Datetime.now()
         if (
@@ -115,6 +116,9 @@ class TruCalcBidInvitation(models.Model):
             or self.round_number != self.order_id.bidding_round
             or not self.vendor_id.active
             or (self.response_deadline and now > self.response_deadline)
+            or not self._matching_bid_authorization().active
+            or (self.order_id.bid_response_deadline
+                and self.response_deadline != self.order_id.bid_response_deadline)
         ):
             raise ValidationError(_("This invitation is not open for a response."))
 
@@ -208,7 +212,10 @@ class TruCalcBidInvitation(models.Model):
     def action_set_response_deadline(self, deadline):
         self._require_manager()
         for invitation in self:
+            invitation.order_id._lock_for_bid_lifecycle()
             invitation._lock_for_lifecycle()
+            if invitation.order_id.bid_response_deadline:
+                raise ValidationError(_("Use Extend Bid Deadline for the current bidding round."))
             if invitation.state != "invited":
                 raise ValidationError(_("Only an open invitation deadline may be changed."))
             super(TruCalcBidInvitation, invitation).write({"response_deadline": deadline})
@@ -220,10 +227,72 @@ class TruCalcBidInvitation(models.Model):
                 )
         return True
 
+    @api.private
+    def _lock_bid_authorizations(self):
+        authorization = self.env["trucalc.order.vendor.authorization"].sudo().with_context(active_test=False)
+        rows = authorization.search([("invitation_id", "in", self.ids)], order="id")
+        if rows:
+            rows.flush_recordset()
+            self.env.cr.execute(
+                "SELECT id FROM trucalc_order_vendor_authorization "
+                "WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (rows.ids,),
+            )
+            rows.invalidate_recordset()
+        return rows
+
+    @api.private
+    def _matching_bid_authorization(self, rows=None):
+        self.ensure_one()
+        if rows is None:
+            rows = self.env["trucalc.order.vendor.authorization"].sudo().with_context(
+                active_test=False,
+            ).search([("invitation_id", "=", self.id)])
+        if len(rows) == 1 and (
+            rows.source == "invitation"
+            and rows.invitation_id == self
+            and rows.order_id == self.order_id
+            and rows.vendor_id == self.vendor_id
+            and rows.company_id == self.company_id == self.order_id.company_id
+            and rows.round_number == self.round_number == self.order_id.bidding_round
+            and rows.expires_at == self.response_deadline
+            and not self.is_legacy_reconstructed
+        ):
+            return rows
+        return rows.browse()
+
+    @api.private
+    def _extend_bid_access(self, authorization, deadline, reactivate, now):
+        self.ensure_one()
+        reactivating = bool(
+            reactivate and self.state == "expired"
+            and authorization._is_naturally_expired(now)
+            and not self.declined_at and not self.revoked_at
+            and not self.bid_ids
+        )
+        if not reactivating and not (self.state == "invited" and authorization.active):
+            return False
+        change = {
+            "invitation_id": self.id,
+            "vendor_id": self.vendor_id.id,
+            "authorization_id": authorization.id,
+            "previous_deadline": fields.Datetime.to_string(self.response_deadline),
+            "previous_state": self.state,
+            "previous_authorization_active": authorization.active,
+            "previous_deauthorization_reason": authorization.deauthorization_reason,
+            "previous_deauthorized_at": fields.Datetime.to_string(authorization.deauthorized_at),
+            "new_deadline": fields.Datetime.to_string(deadline),
+            "new_authorization_active": True,
+        }
+        self._controlled_write({"state": "invited", "response_deadline": deadline})
+        authorization._set_bid_expiry(deadline, reactivate=reactivating)
+        return change
+
     def action_revoke(self):
         self._require_manager()
         now = fields.Datetime.now()
-        for invitation in self:
+        for order in self.order_id.sorted("id"):
+            order._lock_for_bid_lifecycle()
+        for invitation in self.sorted("id"):
             invitation._lock_for_lifecycle()
             if invitation.state != "invited":
                 raise ValidationError(_("Only an open invitation may be revoked."))
@@ -350,7 +419,11 @@ class TruCalcBidInvitation(models.Model):
             ("response_deadline", "!=", False),
             ("response_deadline", "<", now),
         ])
-        for invitation in candidates:
-            invitation._lock_for_lifecycle()
-            invitation._expire_locked(fields.Datetime.now())
+        by_order = candidates.grouped("order_id")
+        for order in candidates.order_id.sorted("id"):
+            # Use the order lock before invitation locks, as submission and extension do.
+            order._lock_for_bid_lifecycle()
+            for invitation in by_order[order].sorted("id"):
+                invitation._lock_for_lifecycle()
+                invitation._expire_locked(fields.Datetime.now())
         return True
